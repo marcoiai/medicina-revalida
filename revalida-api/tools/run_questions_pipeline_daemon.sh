@@ -14,7 +14,8 @@ fi
 if [ -f ".env" ]; then
   set -a
   # shellcheck disable=SC1091
-  source ".env"
+  source "tools/load_env_defaults.sh"
+  load_dotenv_defaults ".env"
   set +a
 fi
 

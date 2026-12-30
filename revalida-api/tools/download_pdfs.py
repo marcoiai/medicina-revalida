@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import hashlib
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
 import requests
 import urllib3
@@ -21,11 +22,16 @@ ALLOW_INSECURE_SSL_FALLBACK = os.getenv("QUESTIONS_ALLOW_INSECURE_SSL_FALLBACK",
 INSECURE_SSL_FALLBACK_HOSTS = {"download.inep.gov.br"}
 
 def safe_filename(item):
-    filename = item.get("filename") or Path(urlparse(item["pdf_url"]).path).name
-    if not filename.lower().endswith(".pdf"):
-        filename = slugify(item.get("link_text") or item.get("source_name") or "document") + ".pdf"
-    prefix = slugify(f"{item.get('institution','fonte')}-{item.get('exam','prova')}")[:60]
-    return f"{prefix}-{filename}"
+    raw_filename = item.get("filename") or Path(urlparse(item["pdf_url"]).path).name
+    decoded_filename = unquote(str(raw_filename or "")).strip()
+    stem = Path(decoded_filename).stem if decoded_filename else ""
+    if not stem:
+        stem = str(item.get("link_text") or item.get("source_name") or "documento")
+
+    safe_stem = slugify(stem)[:72] or "documento"
+    prefix = slugify(f"{item.get('institution', 'fonte')}-{item.get('exam', 'prova')}")[:36] or "fonte-prova"
+    url_hash = hashlib.sha1(str(item.get("pdf_url") or "").encode("utf-8")).hexdigest()[:10]
+    return f"{prefix}-{safe_stem}-{url_hash}.pdf"
 
 
 def should_allow_insecure_fallback(url: str) -> bool:

@@ -2,7 +2,9 @@
 
 return [
     'default_amount' => 200,
-    'default_batch_size' => 50,
+    'default_batch_size' => 25,
+    'reference_examples_per_batch' => 4,
+    'reference_candidates_per_area' => 36,
     'exam' => 'Revalida',
     'phase' => 'first',
     'origin' => 'ai_seeded',
@@ -70,8 +72,8 @@ return [
             ],
         ],
         'go' => [
-            'label' => 'GO',
-            'aliases' => ['go', 'gineco', 'ginecologia', 'obstetricia', 'obstetrícia', 'gineco obstetricia', 'gineco/obstetricia'],
+            'label' => 'Ginecologia e Obstetrícia',
+            'aliases' => ['go', 'gineco', 'ginecologia', 'obstetricia', 'obstetrícia', 'gineco obstetricia', 'gineco/obstetricia', 'ginecologia e obstetricia', 'ginecologia e obstetrícia'],
             'weight' => 0.18,
             'topics' => [
                 'Pré-eclâmpsia com sinais de gravidade',

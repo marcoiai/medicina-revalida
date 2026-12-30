@@ -9,16 +9,50 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEXT_MANIFEST_PATH = ROOT / "storage" / "imports" / "text_manifest.json"
 OUTPUT_PATH = ROOT / "storage" / "imports" / "questions.json"
+TEXT_DIR = ROOT / "storage" / "imports" / "text"
 
-QUESTION_RE = re.compile(r"^QUESTÃO\s+(\d+)$", re.IGNORECASE)
-ALT_LINE_RE = re.compile(r"^([A-E])\s+(.+)$")
+QUESTION_RE = re.compile(r"^(?:QUESTÃO\s+(\d+)|\{(\d+)\})$", re.IGNORECASE)
+ALT_LINE_RE = re.compile(r"^(?:\(([A-E])\)|([A-E]))\s+(.+)$")
 EDITION_RE = re.compile(r"(\d{4}_\d)")
-ANNULLED_MARKERS = {"̶", "-", "—", "–"}
+ANNULLED_MARKERS = {"*", "̶", "-", "—", "–"}
+FUVEST_YEAR_RE = re.compile(r"(rm20\d{2})", re.IGNORECASE)
+FUVEST_PROOF_CODE_RE = re.compile(r"(?:^|-)prova-([a-z]{1,3}\d{0,2})(?:-|$)", re.IGNORECASE)
+FUVEST_ANSWER_KEY_CODE_RE = re.compile(r"(?:^|-)gabarito-([a-z]{1,3}\d{0,2})(?:-|$)", re.IGNORECASE)
+FUVEST_SECTION_RE = re.compile(r"^PROVA\s+([A-Z]{1,3}\d{0,2})$", re.IGNORECASE)
 
 
 def normalize_line(line: str) -> str:
     normalized = unicodedata.normalize("NFKC", line or "")
     return re.sub(r"\s+", " ", normalized).strip()
+
+
+def match_question_line(line: str) -> int | None:
+    match = QUESTION_RE.match(line)
+    if not match:
+        return None
+
+    for group in match.groups():
+        if group is not None:
+            return int(group)
+
+    return None
+
+
+def match_alternative_line(line: str) -> tuple[str, str] | None:
+    match = ALT_LINE_RE.match(line)
+    if not match:
+        return None
+
+    letter = (match.group(1) or match.group(2) or "").upper()
+    text = match.group(3) or ""
+    if not letter or not text:
+        return None
+
+    return letter, text
+
+
+def clean_extracted_text(text: str) -> str:
+    return normalize_line(text.replace("#####", " "))
 
 
 def extract_edition_key(filename: str) -> str | None:
@@ -64,15 +98,15 @@ def choose_preferred_proof(candidates: list[dict]) -> dict | None:
 
 def load_manifest() -> list[dict]:
     if not TEXT_MANIFEST_PATH.exists():
-        raise SystemExit("Manifesto não encontrado em storage/imports/text_manifest.json.")
+        return []
 
     try:
         manifest = json.loads(TEXT_MANIFEST_PATH.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SystemExit("Manifesto de textos inválido.") from exc
 
-    if not isinstance(manifest, list) or not manifest:
-        raise SystemExit("Nenhum texto disponível em storage/imports/text_manifest.json.")
+    if not isinstance(manifest, list):
+        raise SystemExit("Manifesto de textos inválido.")
 
     return manifest
 
@@ -91,7 +125,15 @@ def sanitize_question_lines(raw_text: str) -> list[str]:
             continue
         if line.startswith("--- PAGE "):
             continue
+        if line == "#####":
+            continue
+        if "#####" in line:
+            line = clean_extracted_text(line)
+            if not line:
+                continue
         if line in {"PROVA OBJETIVA", "ÁREA LIVRE"}:
+            continue
+        if line.startswith("Processo Seletivo aos Programas de Residência Médica"):
             continue
         if line.upper().startswith("QUESTIONÁRIO DE PERCEPÇÃO SOBRE A PROVA"):
             break
@@ -109,11 +151,11 @@ def split_question_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
     current_lines: list[str] = []
 
     for line in lines:
-        match = QUESTION_RE.match(line)
-        if match:
+        question_number = match_question_line(line)
+        if question_number is not None:
             if current_number is not None and current_lines:
                 blocks.append((current_number, current_lines))
-            current_number = int(match.group(1))
+            current_number = question_number
             current_lines = []
             continue
 
@@ -129,9 +171,9 @@ def split_question_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
 def pick_alternative_sequence(lines: list[str]) -> list[tuple[str, int]]:
     candidates: list[tuple[int, str]] = []
     for index, line in enumerate(lines):
-        match = ALT_LINE_RE.match(line)
-        if match:
-            candidates.append((index, match.group(1)))
+        alternative = match_alternative_line(line)
+        if alternative:
+            candidates.append((index, alternative[0]))
 
     best_sequence: list[tuple[str, int]] = []
     best_score: tuple[int, int, int] | None = None
@@ -174,7 +216,7 @@ def parse_question_block(lines: list[str]) -> tuple[str, dict[str, str]] | None:
     ordered_letters = [letter for letter, _ in sequence]
     start_of_alternatives = sequence[0][1]
 
-    stem = normalize_line(" ".join(lines[:start_of_alternatives]))
+    stem = clean_extracted_text(" ".join(lines[:start_of_alternatives]))
     if not stem:
         return None
 
@@ -186,12 +228,12 @@ def parse_question_block(lines: list[str]) -> tuple[str, dict[str, str]] | None:
         if not segment:
             return None
 
-        first_line_match = ALT_LINE_RE.match(segment[0])
-        if not first_line_match:
+        first_alternative = match_alternative_line(segment[0])
+        if not first_alternative:
             return None
 
-        alternative_lines = [first_line_match.group(2), *segment[1:]]
-        alternatives[letter] = normalize_line(" ".join(alternative_lines))
+        alternative_lines = [first_alternative[1], *segment[1:]]
+        alternatives[letter] = clean_extracted_text(" ".join(alternative_lines))
 
     if any(not alternatives.get(letter) for letter in ordered_letters[:4]):
         return None
@@ -231,8 +273,7 @@ def sanitize_discursive_proof_lines(raw_text: str) -> list[str]:
         if line.startswith("--- PAGE "):
             continue
 
-        question_match = QUESTION_RE.match(line)
-        if question_match:
+        if match_question_line(line) is not None:
             collecting = True
             skipping_scratch = False
             lines.append(line)
@@ -293,12 +334,16 @@ def sanitize_answer_key_lines(raw_text: str) -> list[str]:
 
 def normalize_answer_token(token: str) -> str | None:
     cleaned = normalize_line(token)
-    if cleaned in ANNULLED_MARKERS:
+    if not cleaned:
         return None
 
-    match = re.fullmatch(r"[A-E]", cleaned, re.IGNORECASE)
-    if match:
-        return match.group(0).upper()
+    for part in reversed(cleaned.split()):
+        if part in ANNULLED_MARKERS:
+            return None
+
+        match = re.fullmatch(r"[A-E]", part, re.IGNORECASE)
+        if match:
+            return match.group(0).upper()
 
     return None
 
@@ -355,8 +400,7 @@ def sanitize_discursive_answer_lines(raw_text: str) -> list[str]:
         if line.startswith("--- PAGE "):
             continue
 
-        question_match = QUESTION_RE.match(line)
-        if question_match:
+        if match_question_line(line) is not None:
             collecting = True
             lines.append(line)
             continue
@@ -553,6 +597,236 @@ def build_discursive_question_payload(
     }
 
 
+def choose_preferred_local_text(paths: list[Path]) -> Path | None:
+    if not paths:
+        return None
+
+    def score(path: Path) -> tuple[int, int, int]:
+        name = path.name.lower()
+        has_hash = 1 if re.search(r"-[0-9a-f]{10}\.txt$", name) else 0
+        return (has_hash, len(name), -len(str(path)))
+
+    return max(paths, key=score)
+
+
+def extract_fuvest_year_key(filename: str) -> str | None:
+    match = FUVEST_YEAR_RE.search(filename or "")
+    if not match:
+        return None
+    return match.group(1).upper()
+
+
+def extract_fuvest_proof_code(filename: str) -> str | None:
+    match = FUVEST_PROOF_CODE_RE.search((filename or "").lower())
+    if not match:
+        return None
+    return match.group(1).upper()
+
+
+def extract_fuvest_answer_key_code(filename: str) -> str | None:
+    match = FUVEST_ANSWER_KEY_CODE_RE.search((filename or "").lower())
+    if not match:
+        return None
+    return match.group(1).upper()
+
+
+def is_fuvest_supported_proof_code(code: str) -> bool:
+    normalized = (code or "").upper()
+    if normalized.startswith("AD"):
+        return False
+
+    return bool(re.fullmatch(r"(?:ECM|EPD|EC\d|E\d{2}|A\d{2}|AA\d)", normalized))
+
+
+def resolve_fuvest_answer_key_family(code: str) -> str:
+    normalized = code.upper()
+    if normalized.startswith("EC") and normalized != "ECM":
+        return "EC"
+    if normalized.startswith("E") and normalized not in {"ECM", "EPD"}:
+        return "E0"
+    if normalized.startswith("AA"):
+        return "AA"
+    if normalized.startswith("A") and not normalized.startswith("AA") and not normalized.startswith("AD"):
+        return "A"
+    return normalized
+
+
+def load_nonempty_lines(path: Path) -> list[str]:
+    lines: list[str] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = normalize_line(raw_line)
+        if line and not line.startswith("--- PAGE "):
+            lines.append(line)
+    return lines
+
+
+def extract_fuvest_answer_section(lines: list[str], proof_code: str) -> list[str]:
+    section_ranges: list[tuple[str, int]] = []
+
+    for index, line in enumerate(lines):
+        match = FUVEST_SECTION_RE.match(line)
+        if match:
+            section_ranges.append((match.group(1).upper(), index))
+
+    if not section_ranges:
+        return lines
+
+    for index, (section_code, start_index) in enumerate(section_ranges):
+        if section_code != proof_code.upper():
+            continue
+
+        end_index = section_ranges[index + 1][1] if index + 1 < len(section_ranges) else len(lines)
+        return lines[start_index + 1:end_index]
+
+    return []
+
+
+def parse_fuvest_answer_key_section(lines: list[str]) -> dict[int, str | None]:
+    answers: dict[int, str | None] = {}
+    index = 0
+
+    while index + 1 < len(lines):
+        line = lines[index]
+        if re.fullmatch(r"\d{1,3}", line):
+            answers[int(line)] = normalize_answer_token(lines[index + 1])
+            index += 2
+            continue
+
+        index += 1
+
+    return answers
+
+
+def build_fuvest_question_payload(
+    year_key: str,
+    proof_code: str,
+    question_number: int,
+    question_data: dict[str, str | dict[str, str]],
+    answer: str,
+    proof_path: Path,
+    answer_key_path: Path,
+) -> dict:
+    year_label = year_key.replace("RM", "RM ").upper()
+    alternatives = dict(question_data["alternativas"])
+
+    for letter in ("A", "B", "C", "D", "E"):
+        alternatives.setdefault(letter, "")
+
+    question_source = {
+        "name": f"FUVEST Residência Médica {year_label} - Prova {proof_code} Oficial",
+        "institution": "FUVEST / USP",
+        "exam": "Residência Médica",
+        "year": int(year_key[-4:]),
+        "url": None,
+        "file_path": str(proof_path.relative_to(ROOT)),
+    }
+
+    reference = " | ".join(
+        [
+            f"FUVEST Residência Médica {year_label}",
+            f"Prova {proof_code}",
+            f"Questão {question_number}",
+            proof_path.name,
+            answer_key_path.name,
+        ]
+    )
+
+    return {
+        "area": f"FUVEST Residência Médica {year_label}",
+        "tema": f"Prova oficial {proof_code} · Q{question_number:02d}",
+        "dificuldade": "Oficial",
+        "question_type": "multiple_choice",
+        "enunciado": str(question_data["enunciado"]),
+        "alternativas": alternatives,
+        "gabarito": answer,
+        "comentario": (
+            f"Gabarito oficial da FUVEST/USP: alternativa {answer}. "
+            f"Questão importada integralmente da prova {proof_code}."
+        ),
+        "comment_source": "official",
+        "official_answer": None,
+        "origin": "official_verbatim",
+        "status": "reviewed",
+        "reference": reference,
+        "tags": [
+            "fuvest",
+            "residencia_medica",
+            "oficial",
+            f"prova_{proof_code.lower()}",
+            f"edicao_{year_key.lower()}",
+        ],
+        "question_source": question_source,
+    }
+
+
+def extract_fuvest_questions() -> tuple[list[dict], list[str]]:
+    if not TEXT_DIR.exists():
+        return [], []
+
+    proof_candidates: dict[str, list[Path]] = {}
+    answer_key_candidates: dict[str, list[Path]] = {}
+
+    for path in TEXT_DIR.glob("*.txt"):
+        year_key = extract_fuvest_year_key(path.name)
+        if not year_key:
+            continue
+
+        proof_code = extract_fuvest_proof_code(path.name)
+        if proof_code and is_fuvest_supported_proof_code(proof_code):
+            proof_candidates.setdefault(f"{year_key}:{proof_code}", []).append(path)
+            continue
+
+        answer_key_code = extract_fuvest_answer_key_code(path.name)
+        if answer_key_code:
+            answer_key_candidates.setdefault(f"{year_key}:{answer_key_code}", []).append(path)
+
+    extracted_questions: list[dict] = []
+    logs: list[str] = []
+
+    for proof_key in sorted(proof_candidates.keys()):
+        year_key, proof_code = proof_key.split(":", 1)
+        proof_path = choose_preferred_local_text(proof_candidates[proof_key])
+        if proof_path is None:
+            continue
+
+        answer_key_code = resolve_fuvest_answer_key_family(proof_code)
+        answer_key_path = choose_preferred_local_text(answer_key_candidates.get(f"{year_key}:{answer_key_code}", []))
+        if answer_key_path is None:
+            logs.append(f"[skip] {proof_code}: gabarito oficial não encontrado.")
+            continue
+
+        proof_questions = parse_proof_questions(proof_path)
+        section_lines = extract_fuvest_answer_section(load_nonempty_lines(answer_key_path), proof_code)
+        answer_key = parse_fuvest_answer_key_section(section_lines)
+
+        imported = 0
+        for question_number in sorted(proof_questions.keys()):
+            answer = answer_key.get(question_number)
+            if answer is None:
+                continue
+
+            extracted_questions.append(
+                build_fuvest_question_payload(
+                    year_key,
+                    proof_code,
+                    question_number,
+                    proof_questions[question_number],
+                    answer,
+                    proof_path,
+                    answer_key_path,
+                )
+            )
+            imported += 1
+
+        if imported == 0:
+            logs.append(f"[skip] {proof_code}: nenhuma questão objetiva pôde ser reconciliada com o gabarito.")
+            continue
+
+        logs.append(f"[ok] {proof_code}: {imported} questão(ões) oficial(is) extraída(s).")
+
+    return extracted_questions, logs
+
+
 def extract_questions(limit_editions: int = 0) -> tuple[list[dict], list[str]]:
     manifest = load_manifest()
     objective_proofs_by_edition: dict[str, list[dict]] = {}
@@ -644,6 +918,10 @@ def extract_questions(limit_editions: int = 0) -> tuple[list[dict], list[str]]:
         warnings.append(
             f"[ok] {edition_key}: {objective_total} objetiva(s) e {discursive_total} discursiva(s) oficial(is) extraída(s)."
         )
+
+    fuvest_questions, fuvest_logs = extract_fuvest_questions()
+    extracted_questions.extend(fuvest_questions)
+    warnings.extend(fuvest_logs)
 
     return extracted_questions, warnings
 

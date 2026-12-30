@@ -37,6 +37,9 @@ DEFAULT_KEYWORDS = [
 
 DEFAULT_ALLOWED_HOSTS = (
     "gov.br",
+    "saude.gov.br",
+    "edu.br",
+    "org.br",
     "inep.gov.br",
     "ebserh.gov.br",
     "fuvest.br",
@@ -49,6 +52,10 @@ DEFAULT_SEARCH_QUERIES = [
     'site:gov.br "prova" "gabarito" "residência médica"',
     'site:gov.br "padrão de resposta" residência médica',
     'site:gov.br "residência médica" "prova" "gabarito"',
+    'site:edu.br "residência médica" "provas e gabaritos"',
+    'site:edu.br "residência médica" "gabarito oficial"',
+    'site:edu.br "residência médica" "caderno de questões"',
+    'site:org.br "residência médica" "gabarito"',
 ]
 
 BLOCK_WORDS = (
@@ -103,6 +110,29 @@ def parse_source_file(path: Path) -> list[dict]:
     except Exception:
         return []
     return data if isinstance(data, list) else []
+
+
+def seed_allowed_hosts(seeds: list[dict]) -> tuple[str, ...]:
+    allowed = set(DEFAULT_ALLOWED_HOSTS)
+
+    for seed in seeds:
+        raw_url = str(seed.get("url") or "").strip()
+        if not raw_url:
+            continue
+
+        hostname = urlparse(normalize_url(raw_url)).hostname or ""
+        host = hostname.lower().strip()
+        if not host:
+            continue
+
+        allowed.add(host)
+        parts = [part for part in host.split(".") if part]
+        if len(parts) >= 3 and parts[-2:] in (["gov", "br"], ["edu", "br"], ["org", "br"]):
+            allowed.add(".".join(parts[-3:]))
+        elif len(parts) >= 2:
+            allowed.add(".".join(parts[-2:]))
+
+    return tuple(sorted(allowed))
 
 
 def extract_duckduckgo_url(href: str) -> str | None:
@@ -245,7 +275,7 @@ def main() -> int:
     if not seeds:
         raise SystemExit(f"Nenhuma seed válida encontrada em {seed_path}")
 
-    allowed_hosts = DEFAULT_ALLOWED_HOSTS
+    allowed_hosts = seed_allowed_hosts(seeds)
     keywords = [item.strip().lower() for item in args.keywords.split(",") if item.strip()]
 
     discovered: list[dict] = []

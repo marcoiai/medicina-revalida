@@ -28,7 +28,7 @@ class RevalidaReviewCommand extends Command
 
         $outputDir = $this->resolveOutputDir($inputPath);
         $command = [
-            'python3',
+            is_file(base_path('.venv/bin/python3')) ? base_path('.venv/bin/python3') : 'python3',
             base_path('tools/validate_questions.py'),
             $inputPath,
             '--output-dir',

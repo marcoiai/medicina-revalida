@@ -25,7 +25,7 @@ class QuestionsScaleTo100kCommand extends Command
         {--skip-study-general-web : Pula o crawl web de estudo geral}
         {--skip-study-general-copy : Pula a cópia de estudo geral do banco}
         {--authorial-amount=0 : Quantidade de questões autorais estilo Revalida a gerar}
-        {--authorial-batch-size=200 : Tamanho do lote por prompt da geração autoral}
+        {--authorial-batch-size=25 : Tamanho do lote por prompt da geração autoral}
         {--authorial-area=all : Área para a geração autoral}
         {--authorial-run-id= : Run id manual para a geração autoral}
         {--ai-provider= : Provedor de IA para fallback e geração autoral (openai ou gemini)}

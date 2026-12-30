@@ -1,0 +1,17 @@
+[Unit]
+Description=Medicina Valida Laravel API (artisan serve)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=__APP_ROOT__/current/revalida-api
+ExecStart=/usr/bin/php artisan serve --host=127.0.0.1 --port=__BACKEND_PORT__
+Restart=always
+RestartSec=3
+Environment=APP_ENV=production
+Environment=HOME=/var/www
+
+[Install]
+WantedBy=multi-user.target

@@ -6,10 +6,12 @@ import json
 import os
 import random
 import re
+import traceback
 from pathlib import Path
 
 from env_loader import load_dotenv_file
 from llm_client import LLMClient, default_model_for_provider, normalize_provider_name
+from prompt_templates import build_clinical_reasoning_comment_prompt
 
 ROOT = Path(__file__).resolve().parents[1]
 INPUT_PATH = ROOT / "storage" / "imports" / "questions.json"
@@ -83,45 +85,25 @@ def needs_comment_enrichment(item: dict) -> bool:
     return True
 
 
-def build_payload(questions: list[dict]) -> list[dict]:
-    payload = []
-    for index, question in enumerate(questions):
-        payload.append({
-            "index": index,
-            "enunciado": question.get("enunciado", ""),
-            "alternativas": question.get("alternativas", {}),
-            "gabarito": question.get("gabarito", ""),
-            "reference": question.get("reference", ""),
-        })
-    return payload
-
-
 def build_prompt(batch: list[dict]) -> str:
-    data = json.dumps(build_payload(batch), ensure_ascii=False, indent=2)
-    return f"""Você está complementando comentários de questões objetivas oficiais do Revalida.
+    return build_clinical_reasoning_comment_prompt(
+        batch,
+        exam_context="provas de medicina como Revalida e residência médica",
+    )
 
-TAREFA:
-- Para cada questão, escreva um comentário curto e técnico em português do Brasil.
-- Use apenas as informações do enunciado e das alternativas.
-- Explique por que a alternativa correta é a melhor resposta.
-- Explique brevemente por que as demais alternativas estão erradas, contraindicadas ou menos adequadas.
-- Não invente exames, sintomas ou dados que não estejam na questão.
-- Não use markdown, bullets nem títulos.
-- Mantenha cada comentário entre 70 e 140 palavras, em um único parágrafo.
-- Se não houver segurança suficiente para justificar a resposta sem inventar contexto, retorne "comentario": null para aquela questão.
 
-FORMATO DE SAÍDA:
-- Responda somente com JSON válido.
-- Retorne um array de objetos no formato:
-  [{{"index": 0, "comentario": "..."}}]
-
-QUESTÕES:
-{data}
-"""
+def describe_exception(exc: BaseException) -> str:
+    type_name = type(exc).__name__
+    message = str(exc).strip()
+    if message:
+        return f"{type_name}: {message}"
+    return f"{type_name}: <sem mensagem> ({exc!r})"
 
 
 def is_retryable_generation_error(exc: Exception) -> bool:
     message = str(exc).strip().lower()
+    if not message:
+        return True
     retryable_markers = (
         "503",
         "unavailable",
@@ -175,16 +157,21 @@ async def generate_batch(batch: list[dict], batch_number: int, total_batches: in
             last_exc = exc
             should_retry = attempt < MAX_RETRIES and is_retryable_generation_error(exc)
             if not should_retry:
+                print(
+                    f"FAIL comentário [{batch_number}/{total_batches}] -> {describe_exception(exc)}",
+                    flush=True,
+                )
+                traceback.print_exc()
                 break
 
             delay = compute_retry_delay(attempt)
             print(
-                f"RETRY comentário [{batch_number}/{total_batches}] -> tentativa {attempt + 1}/{MAX_RETRIES} em {delay:.1f}s ({exc})",
+                f"RETRY comentário [{batch_number}/{total_batches}] -> tentativa {attempt + 1}/{MAX_RETRIES} em {delay:.1f}s ({describe_exception(exc)})",
                 flush=True,
             )
             await asyncio.sleep(delay)
 
-    raise RuntimeError(f"Falha ao enriquecer comentário do lote {batch_number}: {last_exc}")
+    raise RuntimeError(f"Falha ao enriquecer comentário do lote {batch_number}: {describe_exception(last_exc) if last_exc else 'erro desconhecido'}")
 
 
 async def enrich_comments(questions: list[dict], limit: int, include_all_missing: bool = False) -> tuple[int, int]:

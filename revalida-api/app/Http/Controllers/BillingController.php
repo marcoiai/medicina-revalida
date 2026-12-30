@@ -197,12 +197,14 @@ class BillingController extends Controller
         $name = $revalida['name'] ?? ($fallback['name'] ?? null);
         $priceCents = $revalida['price_cents'] ?? ($fallback['price_cents'] ?? 0);
         $monthlyLimit = $revalida['monthly_question_limit'] ?? (($fallback['monthly_question_limit'] ?? 0) ?: 1000);
+        $monthlySimulationLimit = $revalida['monthly_simulation_limit'] ?? ($fallback['monthly_simulation_limit'] ?? null);
 
         return [
             'code' => $code,
             'name' => $name,
             'price_cents' => (int) $priceCents,
             'monthly_question_limit' => (int) $monthlyLimit,
+            'monthly_simulation_limit' => $monthlySimulationLimit === null ? null : (int) $monthlySimulationLimit,
             'activated_at' => optional($user->plan_activated_at)->toIso8601String(),
         ];
     }
@@ -266,6 +268,9 @@ class BillingController extends Controller
             'name' => $plan['name'],
             'price_cents' => (int) $plan['price_cents'],
             'monthly_question_limit' => (int) $plan['monthly_question_limit'],
+            'monthly_simulation_limit' => array_key_exists('monthly_simulation_limit', $plan) && $plan['monthly_simulation_limit'] !== null
+                ? (int) $plan['monthly_simulation_limit']
+                : null,
         ];
 
         $limits = [
@@ -334,6 +339,9 @@ class BillingController extends Controller
                     'category' => (string) ($plan['category'] ?? 'revalida'),
                     'price_cents' => (int) ($plan['price_cents'] ?? 0),
                     'monthly_question_limit' => (int) ($plan['monthly_question_limit'] ?? 0),
+                    'monthly_simulation_limit' => array_key_exists('monthly_simulation_limit', $plan) && $plan['monthly_simulation_limit'] !== null
+                        ? (int) $plan['monthly_simulation_limit']
+                        : null,
                     'description' => (string) ($plan['description'] ?? ''),
                 ];
             })
@@ -453,6 +461,9 @@ class BillingController extends Controller
             'name' => $plan['name'],
             'price_cents' => (int) $plan['price_cents'],
             'monthly_question_limit' => (int) $plan['monthly_question_limit'],
+            'monthly_simulation_limit' => array_key_exists('monthly_simulation_limit', $plan) && $plan['monthly_simulation_limit'] !== null
+                ? (int) $plan['monthly_simulation_limit']
+                : null,
             'description' => (string) ($plan['description'] ?? ''),
             'activated_at' => $activatedAt,
         ];

@@ -7,12 +7,14 @@ type QuestionPhase = "first" | "second" | "all";
 type QuestionFormatFilter = "all" | "multiple_choice" | "discursive";
 type SimuladoReviewMode = "treino" | "prova";
 type StudyCategory = "revalida" | "estudo_geral";
+type AdminCommentFilterView = "all" | "ai" | "not_ai";
 type CategoryPlan = {
   code: string;
   category: StudyCategory;
   name: string;
   price_cents: number;
   monthly_question_limit: number;
+  monthly_simulation_limit?: number | null;
   description: string;
   activated_at?: string | null;
 };
@@ -79,6 +81,7 @@ type BillingPlan = {
   category?: StudyCategory;
   price_cents: number;
   monthly_question_limit: number;
+  monthly_simulation_limit?: number | null;
   description: string;
   is_current?: boolean;
 };
@@ -162,6 +165,7 @@ type NavItem = {
 };
 
 type SimulationStatus = "completed" | "stopped" | "expired";
+type ThemeMode = "light" | "dark";
 
 type SimulationRecord = {
   id: string;
@@ -365,6 +369,7 @@ const INITIAL_QUESTIONS: Question[] = [
 const STORAGE_KEY = "revalida_material_dashboard_v1";
 const SIMULADO_BASELINE_STORAGE_KEY = "revalida_simulado_baseline_v1";
 const SIMULATION_HISTORY_STORAGE_PREFIX = "revalida_simulations_v1";
+const ADMIN_MENU_SESSION_KEY = "revalida_hide_admin_menu_session_v1";
 const DEFAULT_SIMULADO_DURATION_MINUTES = 30;
 const MIN_SIMULADO_DURATION_MINUTES = 1;
 const MAX_SIMULADO_DURATION_MINUTES = 120;
@@ -397,7 +402,7 @@ const SIMULADO_REVIEW_OPTIONS: Array<{ value: SimuladoReviewMode; label: string;
 ];
 const STUDY_CATEGORY_OPTIONS: Array<{ value: StudyCategory; label: string }> = [
   { value: "revalida", label: "Revalida" },
-  { value: "estudo_geral", label: "Estudo geral" },
+  { value: "estudo_geral", label: "Apoio geral" },
 ];
 const configuredApiBaseRaw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
 const API_BASE_OVERRIDE_KEY = "revalida_api_base_url";
@@ -419,7 +424,8 @@ function normalizeApiBase(candidate?: string): string | null {
 }
 
 const configuredApiBase = normalizeApiBase(configuredApiBaseRaw);
-const sameOriginApiBase = typeof window !== "undefined" ? `${window.location.origin}/api` : null;
+// Same-origin /api is useful in local dev when Vite proxy is enabled.
+const sameOriginApiBase = import.meta.env.DEV && typeof window !== "undefined" ? `${window.location.origin}/api` : null;
 
 function getRuntimeApiBase(): string | null {
   if (typeof window === "undefined") return null;
@@ -445,8 +451,8 @@ function getRuntimeApiBase(): string | null {
 const runtimeApiBase = getRuntimeApiBase();
 const API_BASE_CANDIDATES = Array.from(new Set([
   runtimeApiBase,
-  sameOriginApiBase,
   configuredApiBase,
+  sameOriginApiBase,
   "http://127.0.0.1:8001/api",
   "http://localhost:8001/api",
   "http://127.0.0.1:8000/api",
@@ -473,14 +479,14 @@ function subscribeApiRequestCount(listener: ApiRequestListener) {
 }
 
 function shouldTryNextApiBase(response: Response): boolean {
-  if (response.ok) return false;
-
   const contentType = (response.headers.get("content-type") || "").toLowerCase();
-  const isHtmlError = contentType.includes("text/html");
-  const status = response.status;
+  const isHtml = contentType.includes("text/html");
 
-  // Wrong target (e.g. Vite dev server) usually replies HTML + 4xx/5xx.
-  return isHtmlError && status >= 400;
+  // API endpoints in this app are JSON-only; HTML usually means wrong target
+  // (e.g. frontend server returning index.html for /api routes).
+  if (isHtml) return true;
+
+  return !response.ok;
 }
 
 async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -522,8 +528,6 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
 const NAV_ITEMS: NavItem[] = [
   { key: "dashboard", label: "Dashboard", icon: "dashboard" },
   { key: "questoes", label: "Questões", icon: "quiz" },
-  { key: "questoes_ia", label: "Questões IA", icon: "auto_awesome", adminOnly: true },
-  { key: "questoes_sem_ia", label: "Questões sem IA", icon: "fact_check", adminOnly: true },
   { key: "simulado", label: "Simulados", icon: "timer" },
   { key: "ranking", label: "Ranking", icon: "emoji_events" },
   { key: "planos", label: "Planos", icon: "credit_card" },
@@ -545,7 +549,6 @@ function StatCard({
   title,
   value,
   icon,
-  color,
   helper,
 }: {
   title: string;
@@ -557,10 +560,12 @@ function StatCard({
   return (
     <div className="card stat-card">
       <div className="card-content">
-        <div className={`stat-icon ${color}`}>
-          <Icon>{icon}</Icon>
+        <div className="stat-card-head">
+          <span className="stat-title">{title}</span>
+          <div className="stat-icon">
+            <Icon>{icon}</Icon>
+          </div>
         </div>
-        <span className="stat-title">{title}</span>
         <h3>{value}</h3>
         <p>{helper}</p>
       </div>
@@ -579,7 +584,7 @@ function AreaBar({ item }: { item: AreaPerformanceItem }) {
         <b>{item.accuracy}%</b>
       </div>
       <div className="progress material-progress">
-        <div className="determinate indigo" style={{ width: `${item.accuracy}%` }} />
+        <div className="determinate" style={{ width: `${item.accuracy}%` }} />
       </div>
     </div>
   );
@@ -602,7 +607,7 @@ function RecentErrorsCarousel({
   if (!recentItems.length) {
     return (
       <div className="error-list">
-        <p style={{ color: "#90a4ae" }}>{emptyMessage}</p>
+        <p style={{ color: "var(--muted-3)" }}>{emptyMessage}</p>
       </div>
     );
   }
@@ -656,16 +661,83 @@ function AppStyles() {
       :root {
         --bg: #f4f6fb;
         --surface: #ffffff;
+        --surface-2: #fafbff;
+        --surface-3: #f5f7fb;
+        --surface-4: #eef2ff;
+        --surface-card: #ffffff;
         --text: #263238;
+        --text-strong: #1f2937;
+        --text-soft: #455a64;
+        --text-body: #37474f;
         --muted: #78909c;
+        --muted-2: #607d8b;
+        --muted-3: #90a4ae;
         --primary: #3f51b5;
         --primary-dark: #303f9f;
         --border: #e8edf5;
+        --border-strong: #c5cae9;
+        --shadow-color: rgba(17, 24, 39, .06);
+        --nav-hover-bg: #f5f7fb;
+        --nav-active-bg: #e8eaf6;
+        --success-bg: #e8f5e9;
+        --success-text: #2e7d32;
+        --success-border: #c8e6c9;
+        --warning-bg: #fff3e0;
+        --warning-text: #ef6c00;
+        --warning-border: #ffe0b2;
+        --danger-bg: #ffebee;
+        --danger-text: #c62828;
+        --danger-border: #ffcdd2;
+        --info-bg: #e3f2fd;
+        --info-text: #1565c0;
+        --info-border: #bbdefb;
+        --note-bg: #f8faff;
+        --note-border: #dbe4ff;
+        --note-text: #546e7a;
+        --section-divider: #eef2f7;
+      }
+      :root[data-theme="dark"] {
+        --bg: #0d141c;
+        --surface: #101924;
+        --surface-2: #13202c;
+        --surface-3: #172432;
+        --surface-4: #1c2a39;
+        --surface-card: #111b26;
+        --text: #d7e0ea;
+        --text-strong: #f8fafc;
+        --text-soft: #b4c0cc;
+        --text-body: #d1dae4;
+        --muted: #90a2b5;
+        --muted-2: #a7b5c5;
+        --muted-3: #75889d;
+        --primary: #7c8cff;
+        --primary-dark: #6676f6;
+        --border: #233242;
+        --border-strong: #34485d;
+        --shadow-color: rgba(2, 6, 23, .38);
+        --nav-hover-bg: #162230;
+        --nav-active-bg: #22324a;
+        --success-bg: #16251d;
+        --success-text: #9fd5aa;
+        --success-border: #2c4f3b;
+        --warning-bg: #312516;
+        --warning-text: #f0c186;
+        --warning-border: #5f4527;
+        --danger-bg: #2d181c;
+        --danger-text: #f0adb4;
+        --danger-border: #5c3238;
+        --info-bg: #162330;
+        --info-text: #9ec9ef;
+        --info-border: #314a61;
+        --note-bg: #152230;
+        --note-border: #2b3e52;
+        --note-text: #b1c0cf;
+        --section-divider: #233444;
       }
       * { box-sizing: border-box; }
       body { margin: 0; background: var(--bg); color: var(--text); font-family: Roboto, Arial, sans-serif; }
       .app-shell { min-height: 100vh; background: var(--bg); }
-      .login-page { min-height: 100vh; display: grid; grid-template-columns: 1.1fr 0.9fr; background: #fff; }
+      .login-page { min-height: 100vh; display: grid; grid-template-columns: 1.1fr 0.9fr; background: var(--surface); }
       .login-hero { position: relative; overflow: hidden; padding: 64px; background: linear-gradient(135deg, #283593, #5c6bc0); color: #fff; display: flex; flex-direction: column; justify-content: space-between; }
       .login-hero::after { content: ''; position: absolute; width: 520px; height: 520px; border-radius: 50%; background: rgba(255,255,255,.12); right: -160px; bottom: -160px; pointer-events: none; }
       .brand-row { display: flex; align-items: center; gap: 16px; position: relative; z-index: 1; }
@@ -679,34 +751,52 @@ function AppStyles() {
       .hero-stat { padding: 18px; border-radius: 18px; background: rgba(255,255,255,.12); backdrop-filter: blur(10px); }
       .hero-stat b { display: block; font-size: 28px; line-height: 1; }
       .hero-stat span { opacity: .76; font-size: 13px; }
-      .login-panel { position: relative; z-index: 5; display: grid; place-items: center; padding: 48px; background: #fff; }
-      .login-card { position: relative; z-index: 10; width: 100%; max-width: 440px; box-shadow: none; border: 1px solid var(--border); border-radius: 28px; overflow: hidden; }
+      .login-panel { position: relative; z-index: 5; display: grid; place-items: center; padding: 48px; background: var(--surface); }
+      .login-panel-inner { width: 100%; max-width: 440px; display: grid; gap: 14px; justify-items: end; }
+      .login-card { position: relative; z-index: 10; width: 100%; max-width: 440px; box-shadow: none; border: 1px solid var(--border); border-radius: 28px; overflow: hidden; background: var(--surface-card); }
       .login-card .card-content { position: relative; z-index: 15; padding: 38px; }
-      .login-card h3 { margin: 0 0 8px; font-size: 34px; font-weight: 900; letter-spacing: -0.045em; color: #1f2937; }
+      .login-card h3 { margin: 0 0 8px; font-size: 34px; font-weight: 900; letter-spacing: -0.045em; color: var(--text-strong); }
       .login-card .subtitle { margin: 0 0 30px; color: var(--muted); line-height: 1.6; }
       .global-loader { position: fixed; top: 0; left: 0; right: 0; z-index: 9999; pointer-events: none; }
       .global-loader-track { height: 3px; background: rgba(63,81,181,.12); overflow: hidden; }
       .global-loader-bar { height: 100%; width: 38%; background: linear-gradient(90deg, transparent, var(--primary), transparent); animation: loader-slide 1.1s ease-in-out infinite; }
-      .global-loader-label { position: absolute; top: 10px; right: 16px; background: rgba(255,255,255,.98); border: 1px solid var(--border); color: var(--primary); border-radius: 999px; padding: 7px 12px; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 10px 28px rgba(17,24,39,.08); font-size: 12px; font-weight: 900; }
+      .global-loader-label { position: absolute; top: 10px; right: 16px; background: color-mix(in srgb, var(--surface) 96%, transparent); border: 1px solid var(--border); color: var(--primary); border-radius: 999px; padding: 7px 12px; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 10px 28px rgba(17,24,39,.08); font-size: 12px; font-weight: 900; }
       .mini-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(63,81,181,.2); border-top-color: var(--primary); animation: spin .8s linear infinite; }
       .loading-inline { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 700; }
-      .loading-block { display: inline-flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 14px; background: #f8faff; border: 1px solid var(--border); color: #455a64; font-weight: 800; }
-      .field-label { display: block; margin: 0 0 8px; color: #546e7a; font-weight: 700; font-size: 13px; }
-      .md-input { position: relative; z-index: 20; width: 100%; height: 54px; border: 1px solid var(--border) !important; border-radius: 14px !important; padding: 0 16px !important; outline: none !important; font-size: 15px !important; color: #1f2937 !important; caret-color: #1f2937 !important; background: #fafbff !important; transition: .2s; box-shadow: none !important; pointer-events: auto; }
-      .md-input:focus { border-color: var(--primary) !important; box-shadow: 0 0 0 4px rgba(63,81,181,.12) !important; background: #fff !important; }
-      .md-input::placeholder { color: #90a4ae !important; opacity: 1; }
+      .loading-block { display: inline-flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-soft); font-weight: 800; }
+      .field-label { display: block; margin: 0 0 8px; color: var(--text-soft); font-weight: 700; font-size: 13px; }
+      .md-input { position: relative; z-index: 20; width: 100%; height: 54px; border: 1px solid var(--border) !important; border-radius: 14px !important; padding: 0 16px !important; outline: none !important; font-size: 15px !important; color: var(--text-strong) !important; caret-color: var(--text-strong) !important; background: var(--surface-2) !important; transition: .2s; box-shadow: none !important; pointer-events: auto; }
+      .md-input:focus { border-color: var(--primary) !important; box-shadow: 0 0 0 4px rgba(63,81,181,.12) !important; background: var(--surface) !important; }
+      .md-input::placeholder { color: var(--muted-3) !important; opacity: 1; }
       .md-input:-webkit-autofill,
       .md-input:-webkit-autofill:hover,
       .md-input:-webkit-autofill:focus {
-        -webkit-text-fill-color: #1f2937 !important;
+        -webkit-text-fill-color: var(--text-strong) !important;
         transition: background-color 9999s ease-out 0s;
       }
       .md-btn { height: 48px; border: 0; border-radius: 14px; padding: 0 22px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; font-weight: 800; text-transform: none; letter-spacing: 0; cursor: pointer; transition: .18s; }
       .md-btn.primary { background: var(--primary); color: #fff; box-shadow: 0 8px 20px rgba(63,81,181,.22); }
       .md-btn.primary:hover { background: var(--primary-dark); }
-      .md-btn.outline { background: #fff; color: #455a64; border: 1px solid var(--border); }
-      .md-btn.outline:hover { background: #f7f9fc; }
+      .md-btn.outline { background: var(--surface); color: var(--text-soft); border: 1px solid var(--border); }
+      .md-btn.outline:hover { background: var(--surface-3); }
       .md-btn.block { width: 100%; }
+      .theme-toggle {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text-soft);
+        min-height: 42px;
+        padding: 0 14px;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: .18s;
+      }
+      .theme-toggle:hover { background: var(--surface-3); color: var(--text-strong); }
+      .theme-toggle i { font-size: 18px; line-height: 1; }
       .checkout-dialog {
         border: 0;
         border-radius: 24px;
@@ -740,88 +830,184 @@ function AppStyles() {
         justify-content: center;
         font-size: 18px;
         font-weight: 900;
-        background: #f4f6fb;
-        color: #37474f;
+        background: var(--surface-3);
+        color: var(--text-body);
         cursor: pointer;
       }
       .checkout-dialog-close:hover {
-        background: #ecf0f5;
+        background: var(--surface-2);
       }
       .checkout-dialog-close:focus-visible {
         outline: 2px solid var(--primary);
         outline-offset: 2px;
       }
-      .layout { min-height: 100vh; display: grid; grid-template-columns: 248px 1fr; }
-      .sidebar { background: #fff; border-right: 1px solid var(--border); padding: 24px 18px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; }
-      .sidebar-brand { display: flex; align-items: center; gap: 14px; padding: 8px 10px 28px; }
+      .layout { min-height: 100vh; display: grid; grid-template-columns: 232px 1fr; }
+      .sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+      .sidebar-brand { display: flex; align-items: center; gap: 12px; padding: 6px 4px 18px; }
       .sidebar-brand .logo { width: 48px; height: 48px; border-radius: 16px; background: var(--primary); color: #fff; display: grid; place-items: center; box-shadow: 0 12px 24px rgba(63,81,181,.28); }
       .sidebar-brand h2 { margin: 0; font-size: 23px; font-weight: 900; letter-spacing: -0.04em; }
       .sidebar-brand p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
-      .nav-list { display: grid; gap: 8px; flex: 1; overflow-y: auto; min-height: 0; background: transparent; }
+      .nav-list { display: grid; gap: 16px; align-content: start; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; scrollbar-width: thin; scrollbar-color: #cfd8dc transparent; }
+      .sidebar-nav-section { display: grid; gap: 6px; }
+      .sidebar-section-label { padding: 0 14px; color: var(--muted-3); font-size: 11px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
       .nav-list::-webkit-scrollbar { width: 6px; }
       .nav-list::-webkit-scrollbar-track { background: transparent; }
-      .nav-list::-webkit-scrollbar-thumb { background: #cfd8dc; border-radius: 3px; }
-      .nav-list::-webkit-scrollbar-thumb:hover { background: #90a4ae; }
-      .nav-btn { border: 0; background: transparent; min-height: 54px; border-radius: 16px; padding: 0 16px; display: flex; align-items: center; gap: 14px; font-weight: 800; color: #607d8b; text-align: left; cursor: pointer; transition: .18s; }
-      .nav-btn:hover { background: #f5f7fb; color: #263238; }
-      .nav-btn.active { background: #e8eaf6; color: var(--primary); }
-      .nav-btn i { font-size: 23px; }
-      .sidebar-user { margin-top: auto; border: 1px solid var(--border); border-radius: 20px; padding: 16px; background: #fafbff; }
-      .sidebar-role-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; margin: 2px 0 4px; padding: 0 10px; border-radius: 999px; background: #fff3e0; color: #ef6c00; font-size: 10px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
-      .sidebar-user b { display: block; margin-bottom: 3px; }
-      .sidebar-user span { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .sidebar-preference { margin-top: 14px; padding: 12px; border-radius: 16px; border: 1px solid var(--border); background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .nav-list::-webkit-scrollbar-thumb { background: #cfd8dc; border-radius: 999px; }
+      button.nav-btn {
+        all: unset;
+        box-sizing: border-box;
+        min-height: 46px;
+        border-radius: 14px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 800;
+        color: var(--muted-2);
+        text-align: left;
+        cursor: pointer;
+        transition: .18s;
+        background: transparent !important;
+        box-shadow: none !important;
+        -webkit-appearance: none;
+        appearance: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button.nav-btn::before, button.nav-btn::after { content: none !important; display: none !important; }
+      button.nav-btn:hover { background: var(--nav-hover-bg) !important; color: var(--text) !important; }
+      button.nav-btn:focus, button.nav-btn:focus-visible { background: var(--nav-hover-bg) !important; color: var(--text) !important; outline: none; box-shadow: inset 0 0 0 1px rgba(63,81,181,.06); }
+      button.nav-btn[data-current="true"] { background: var(--nav-active-bg) !important; color: var(--primary) !important; box-shadow: inset 0 0 0 1px rgba(63,81,181,.04); }
+      button.nav-btn[data-current="true"]:focus, button.nav-btn[data-current="true"]:focus-visible { background: var(--nav-active-bg) !important; color: var(--primary) !important; }
+      .nav-btn-icon { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 28px; }
+      .nav-btn-label { min-width: 0; flex: 1 1 auto; line-height: 1.2; }
+      button.nav-btn i { font-size: 20px; line-height: 1; }
+      .sidebar-user { margin-top: auto; flex-shrink: 0; display: grid; gap: 12px; padding: 16px 4px 0; border-top: 1px solid var(--border); }
+      .sidebar-user-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .sidebar-user-copy { display: grid; gap: 3px; min-width: 0; flex: 1 1 auto; }
+      .sidebar-user-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+      .sidebar-avatar { width: 42px; height: 42px; border-radius: 50%; flex: 0 0 auto; object-fit: cover; }
+      .sidebar-avatar-fallback { background: var(--primary); color: #fff; display: grid; place-items: center; font-size: 18px; font-weight: 900; }
+      .sidebar-role-badge { display: inline-flex; align-items: center; justify-content: center; width: fit-content; min-height: 22px; padding: 0 9px; border-radius: 999px; background: var(--warning-bg); color: var(--warning-text); border: 1px solid var(--warning-border); font-size: 9px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
+      .sidebar-user b { display: block; margin: 0; color: var(--text-strong); }
+      .sidebar-user-email { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sidebar-preference { margin-top: 12px; padding: 10px 12px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface-card); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
       .sidebar-preference-copy { min-width: 0; }
-      .sidebar-preference-copy strong { display: block; color: #1f2937; font-size: 13px; font-weight: 900; }
-      .sidebar-preference-copy small { display: block; margin-top: 3px; color: #607d8b; font-size: 11px; line-height: 1.35; }
-      .sidebar-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
-      .content { min-width: 0; padding: 12px 10px 16px; }
+      .sidebar-preference-copy strong { display: block; color: var(--text-strong); font-size: 13px; font-weight: 900; }
+      .sidebar-preference-copy small { display: block; margin-top: 3px; color: var(--muted-2); font-size: 11px; line-height: 1.35; }
+      .sidebar-session-toggle {
+        margin-top: 4px;
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        color: var(--text-soft);
+        cursor: pointer;
+      }
+      .sidebar-session-toggle input {
+        margin: 2px 0 0;
+        width: 16px;
+        height: 16px;
+        accent-color: var(--primary);
+        flex: 0 0 auto;
+      }
+      .sidebar-session-toggle-copy {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .sidebar-session-toggle-copy strong {
+        color: var(--text-strong);
+        font-size: 13px;
+        font-weight: 800;
+      }
+      .sidebar-session-toggle-copy small {
+        color: var(--muted-2);
+        font-size: 11px;
+        line-height: 1.35;
+      }
+      .mobile-admin-toggle {
+        display: none;
+        margin-bottom: 12px;
+        padding: 10px 12px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: var(--surface-card);
+      }
+      .sidebar-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+      .content { min-width: 0; padding: 12px 6px 16px; }
       .topbar { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 26px; }
-      .page-title h1 { margin: 0; font-size: 34px; font-weight: 900; letter-spacing: -0.05em; color: #1f2937; }
+      .topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+      .page-title h1 { margin: 0; font-size: 34px; font-weight: 900; letter-spacing: -0.05em; color: var(--text-strong); }
       .page-title p { margin: 6px 0 0; color: var(--muted); font-size: 15px; }
       .simulado-toolbar { display: flex; align-items: center; gap: 10px; }
-      .simulado-badge { height: 34px; border-radius: 999px; background: #fff3e0; color: #ef6c00; border: 1px solid #ffe0b2; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 900; }
+      .simulado-badge { height: 34px; border-radius: 999px; background: var(--warning-bg); color: var(--warning-text); border: 1px solid var(--warning-border); padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 900; }
       .simulado-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
       .simulado-config-field { display: grid; gap: 10px; }
-      .simulado-config-field span { color: #455a64; font-size: 13px; font-weight: 800; }
-      .simulado-config-field input { width: 100%; height: 50px; border-radius: 16px; border: 1px solid var(--border); background: #fff; padding: 0 16px; font-size: 18px; font-weight: 800; color: #1f2937; outline: none; box-sizing: border-box; }
+      .simulado-config-field span { color: var(--text-soft); font-size: 13px; font-weight: 800; }
+      .simulado-config-field input { width: 100%; height: 50px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface-card); padding: 0 16px; font-size: 18px; font-weight: 800; color: var(--text-strong); outline: none; box-sizing: border-box; }
       .simulado-config-field input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(63,81,181,.08); }
-      .simulado-config-field input:disabled { background: #f5f7fb; color: #90a4ae; cursor: not-allowed; }
+      .simulado-config-field input:disabled { background: var(--surface-3); color: var(--muted-3); cursor: not-allowed; }
       .simulado-config-field small { color: var(--muted); font-size: 12px; line-height: 1.45; }
       .simulado-config-summary { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-      .simulado-config-pill { min-height: 38px; border-radius: 999px; background: #eef2ff; color: var(--primary); padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 900; }
-      .simulado-config-pill.active { background: #e8f5e9; color: #2e7d32; }
+      .simulado-config-pill { min-height: 38px; border-radius: 999px; background: var(--surface-4); color: var(--primary); padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 900; }
+      .simulado-config-pill.active { background: var(--success-bg); color: var(--success-text); }
       .simulado-config-actions { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+      .simulado-limit-note {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid var(--note-border);
+        background: var(--note-bg);
+        color: var(--note-text);
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.5;
+      }
+      .simulado-limit-note.warning {
+        border-color: var(--warning-border);
+        background: var(--warning-bg);
+        color: var(--warning-text);
+      }
+      .simulado-step-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 12px; }
+      .simulado-step-card { border: 1px solid var(--border); border-radius: 18px; background: var(--surface-2); padding: 16px; }
+      .simulado-step-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+      .simulado-step-head p { margin: 4px 0 0; color: var(--muted-2); font-size: 13px; line-height: 1.5; }
+      .simulado-step-number { width: 30px; height: 30px; border-radius: 50%; background: var(--primary); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 900; flex: 0 0 auto; }
       .mobile-nav { display: none; gap: 8px; overflow-x: auto; padding-bottom: 12px; margin-bottom: 18px; }
-      .mobile-nav .nav-btn { white-space: nowrap; background: #fff; border: 1px solid var(--border); }
+      .mobile-nav .nav-btn { white-space: nowrap; background: var(--surface-card); border: 1px solid var(--border); }
       .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 20px; margin-bottom: 22px; }
-      .card { border-radius: 22px; box-shadow: 0 8px 26px rgba(17, 24, 39, .06); border: 1px solid var(--border); }
+      .card { border-radius: 22px; box-shadow: 0 8px 26px var(--shadow-color); border: 1px solid var(--border); background: var(--surface-card); }
       .card .card-content { padding: 24px; }
       .stat-card { margin: 0; }
-      .stat-card .card-content { position: relative; min-height: 146px; }
-      .stat-icon { position: absolute; right: 20px; top: 20px; width: 48px; height: 48px; border-radius: 16px; display: grid; place-items: center; }
-      .stat-icon.indigo { background: #e8eaf6; color: #3f51b5; }
-      .stat-icon.green { background: #e8f5e9; color: #43a047; }
-      .stat-icon.blue { background: #e3f2fd; color: #1e88e5; }
-      .stat-icon.orange { background: #fff3e0; color: #fb8c00; }
+      .stat-card .card-content { min-height: 146px; display: grid; align-content: start; gap: 10px; }
+      .stat-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+      .stat-icon { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; flex: 0 0 auto; background: var(--surface-3); color: var(--muted-2); border: 1px solid var(--border); }
+      .stat-icon i { font-size: 18px; }
       .stat-title { display: block; color: var(--muted); font-size: 12px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
-      .stat-card h3 { margin: 18px 0 8px; font-size: 40px; font-weight: 900; letter-spacing: -0.06em; color: #1f2937; }
-      .stat-card p { color: var(--muted); margin: 0; font-size: 13px; }
-      .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+      .stat-card h3 { margin: 0; font-size: 34px; font-weight: 900; letter-spacing: -0.06em; color: var(--text-strong); }
+      .stat-card p { color: var(--muted); margin: 0; font-size: 12px; }
+      .dashboard-hero-card { margin-bottom: 18px; }
+      .dashboard-hero { display: grid; grid-template-columns: minmax(260px, 0.72fr) minmax(520px, 1.28fr); gap: 18px; align-items: start; }
+      .dashboard-eyebrow { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 999px; background: var(--surface-4); color: var(--primary); font-size: 11px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
+      .dashboard-hero-copy h2 { margin: 14px 0 8px; font-size: 30px; font-weight: 900; letter-spacing: -0.05em; color: var(--text-strong); }
+      .dashboard-hero-copy p { margin: 0; color: var(--muted-2); line-height: 1.7; max-width: 520px; }
+      .study-note { display: block; margin-top: 10px; color: var(--muted); font-size: 12px; font-weight: 700; line-height: 1.5; }
+      .dashboard-hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+      .dashboard-primary-grid { display: grid; grid-template-columns: repeat(3, minmax(200px, 1fr)); gap: 16px; }
+      .dashboard-secondary-grid { display: grid; grid-template-columns: minmax(0, 1fr) 276px; gap: 16px; align-items: start; }
       .section-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
-      .section-title h2 { margin: 0; font-size: 22px; font-weight: 900; letter-spacing: -0.035em; }
+      .section-title h2 { margin: 0; font-size: 20px; font-weight: 900; letter-spacing: -0.035em; }
       .section-title p { margin: 4px 0 0; color: var(--muted); }
-      .area-row { padding: 16px 0; border-bottom: 1px solid #eef2f7; }
+      .area-row { padding: 16px 0; border-bottom: 1px solid var(--section-divider); }
       .area-row:last-child { border-bottom: 0; }
       .area-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
       .area-head strong { display: block; font-size: 15px; }
       .area-head span { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
-      .area-head b { color: #37474f; }
-      .material-progress { height: 10px; border-radius: 999px; background: #eef2ff; margin: 0; overflow: hidden; }
-      .material-progress .determinate { border-radius: 999px; }
+      .area-head b { color: var(--text-body); }
+      .material-progress { height: 10px; border-radius: 999px; background: var(--surface-4); margin: 0; overflow: hidden; }
+      .material-progress .determinate { border-radius: 999px; background: var(--primary) !important; }
       .donut-card { text-align: center; }
       .donut { width: 184px; height: 184px; margin: 10px auto 18px; border-radius: 50%; display: grid; place-items: center; }
-      .donut-inner { width: 128px; height: 128px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: inset 0 0 0 1px #edf1f7; }
+      .donut-inner { width: 128px; height: 128px; border-radius: 50%; background: var(--surface-card); display: grid; place-items: center; box-shadow: inset 0 0 0 1px var(--border); }
       .donut-inner b { display: block; font-size: 36px; font-weight: 900; letter-spacing: -0.06em; }
       .donut-inner span { color: var(--muted); font-size: 12px; }
       .error-list { display: grid; gap: 10px; }
@@ -830,19 +1016,19 @@ function AppStyles() {
       .error-nav-count { color: var(--muted); font-size: 12px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
       .error-nav-actions { display: flex; gap: 8px; }
       .error-nav-actions .md-btn { min-width: 110px; }
-      .error-item { padding: 14px; border-radius: 16px; background: #fafbff; border: 1px solid var(--border); }
+      .error-item { padding: 14px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--border); }
       .error-item b { display: block; font-size: 14px; }
       .error-item span { color: var(--muted); font-size: 12px; }
-      .error-item .error-explainer { margin: 8px 0 0; color: #455a64; font-size: 13px; line-height: 1.5; }
+      .error-item .error-explainer { margin: 8px 0 0; color: var(--text-soft); font-size: 13px; line-height: 1.5; }
       .simulado-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 22px; }
-      .simulado-metric { border: 1px solid var(--border); border-radius: 18px; background: #fff; padding: 16px; }
+      .simulado-metric { border: 1px solid var(--border); border-radius: 18px; background: var(--surface-card); padding: 16px; }
       .simulado-metric span { display: block; color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-      .simulado-metric b { display: block; margin-top: 8px; font-size: 28px; font-weight: 900; letter-spacing: -0.05em; color: #1f2937; }
-      .simulado-metric p { margin: 6px 0 0; color: #607d8b; font-size: 12px; }
+      .simulado-metric b { display: block; margin-top: 8px; font-size: 28px; font-weight: 900; letter-spacing: -0.05em; color: var(--text-strong); }
+      .simulado-metric p { margin: 6px 0 0; color: var(--muted-2); font-size: 12px; }
       .simulado-history-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr); gap: 16px; align-items: start; }
       .simulado-history-list { display: grid; gap: 12px; }
-      .simulado-history-item { width: 100%; text-align: left; border: 1px solid var(--border); background: #fff; border-radius: 18px; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; transition: .18s; }
-      .simulado-history-item:hover { background: #fafbff; border-color: #c5cae9; }
+      .simulado-history-item { width: 100%; text-align: left; border: 1px solid var(--border); background: var(--surface-card); border-radius: 18px; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; transition: .18s; }
+      .simulado-history-item:hover { background: var(--surface-2); border-color: var(--border-strong); }
       .simulado-history-item.active { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(63,81,181,.08); }
       .simulado-history-item h3 { margin: 0 0 6px; font-size: 16px; font-weight: 900; letter-spacing: -0.03em; }
       .simulado-history-item p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
@@ -850,18 +1036,18 @@ function AppStyles() {
       .simulado-history-side { display: grid; gap: 14px; }
       .simulado-detail { display: grid; gap: 12px; }
       .simulado-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-      .simulado-detail-card { border: 1px solid var(--border); border-radius: 16px; background: #fafbff; padding: 14px; }
+      .simulado-detail-card { border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); padding: 14px; }
       .simulado-detail-card span { display: block; color: var(--muted); font-size: 12px; font-weight: 800; }
-      .simulado-detail-card b { display: block; margin-top: 4px; font-size: 20px; font-weight: 900; letter-spacing: -0.04em; color: #1f2937; }
-      .simulado-detail-card p { margin: 4px 0 0; color: #607d8b; font-size: 12px; }
+      .simulado-detail-card b { display: block; margin-top: 4px; font-size: 20px; font-weight: 900; letter-spacing: -0.04em; color: var(--text-strong); }
+      .simulado-detail-card p { margin: 4px 0 0; color: var(--muted-2); font-size: 12px; }
       .usuarios-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 22px; }
       .usuarios-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr); gap: 16px; align-items: start; }
       .usuarios-side { display: grid; gap: 14px; }
       .usuarios-actions { display: flex; align-items: center; gap: 12px; min-width: min(100%, 460px); justify-content: flex-end; }
       .usuarios-search { max-width: 280px; }
       .usuarios-list { display: grid; gap: 12px; }
-      .usuario-item { width: 100%; text-align: left; border: 1px solid var(--border); background: #fff; border-radius: 18px; padding: 14px; display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; transition: .18s; }
-      .usuario-item:hover { background: #fafbff; border-color: #c5cae9; }
+      .usuario-item { width: 100%; text-align: left; border: 1px solid var(--border); background: var(--surface-card); border-radius: 18px; padding: 14px; display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; transition: .18s; }
+      .usuario-item:hover { background: var(--surface-2); border-color: var(--border-strong); }
       .usuario-item.active { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(63,81,181,.08); }
       .usuario-item-main { display: flex; align-items: center; gap: 14px; min-width: 0; }
       .usuario-item-copy { min-width: 0; }
@@ -870,7 +1056,7 @@ function AppStyles() {
       .usuario-avatar, .usuario-profile-avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: 0 0 auto; }
       .usuario-avatar.fallback, .usuario-profile-avatar.fallback { background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 900; font-size: 20px; }
       .usuario-item-side { display: grid; justify-items: end; gap: 8px; }
-      .usuario-item-side strong { font-size: 24px; font-weight: 900; letter-spacing: -0.05em; color: #1f2937; }
+      .usuario-item-side strong { font-size: 24px; font-weight: 900; letter-spacing: -0.05em; color: var(--text-strong); }
       .usuario-detail { display: grid; gap: 12px; }
       .usuario-profile { display: flex; align-items: center; gap: 14px; padding: 4px 0 8px; }
       .usuario-profile h3 { margin: 0 0 4px; font-size: 22px; font-weight: 900; letter-spacing: -0.04em; }
@@ -878,57 +1064,94 @@ function AppStyles() {
       .usuario-badges { display: flex; flex-wrap: wrap; gap: 8px; }
       .usuario-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
       .status-pill { height: 30px; border-radius: 999px; padding: 0 12px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 900; letter-spacing: .03em; }
-      .status-pill.green { background: #e8f5e9; color: #2e7d32; }
-      .status-pill.orange { background: #fff3e0; color: #ef6c00; }
-      .status-pill.red { background: #ffebee; color: #c62828; }
-      .status-pill.blue { background: #e3f2fd; color: #1565c0; }
-      .question-layout { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 14px; align-items: start; }
+      .status-pill.green { background: var(--success-bg); color: var(--success-text); }
+      .status-pill.orange { background: var(--warning-bg); color: var(--warning-text); }
+      .status-pill.red { background: var(--danger-bg); color: var(--danger-text); }
+      .status-pill.blue { background: var(--info-bg); color: var(--info-text); }
+      .question-layout { display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 14px; align-items: start; }
+      .question-header-card { margin-bottom: 18px; }
+      .question-filter-summary { display: flex; flex-wrap: wrap; gap: 10px; }
+      .question-filter-chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border-radius: 999px; background: var(--surface-3); color: var(--text-soft); font-size: 12px; font-weight: 800; }
+      .question-advanced-grid { display: grid; gap: 16px; margin-top: 18px; }
+      .question-advanced-group { display: grid; gap: 8px; }
+      .question-advanced-group strong { color: var(--text-soft); font-size: 13px; font-weight: 900; }
       .area-tabs { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 12px; margin-bottom: 20px; }
-      .area-tab { height: 42px; border-radius: 999px; border: 1px solid var(--border); background: #fff; color: #607d8b; padding: 0 18px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+      .area-tab { height: 42px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-card); color: var(--muted-2); padding: 0 18px; font-weight: 800; cursor: pointer; white-space: nowrap; }
       .area-tab.active { background: var(--primary); color: #fff; border-color: var(--primary); box-shadow: 0 8px 18px rgba(63,81,181,.18); }
       .question-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 22px; }
-      .chip.md-chip { height: 30px; line-height: 30px; border-radius: 999px; font-weight: 800; }
-      .question-counter { margin-left: auto; padding: 8px 14px; border-radius: 999px; background: #f5f7fb; color: #607d8b; font-size: 13px; font-weight: 800; }
-      .question-text { font-size: 22px; line-height: 1.55; margin: 0 0 26px; font-weight: 800; letter-spacing: -0.035em; color: #1f2937; }
+      .chip.md-chip {
+        height: 30px;
+        line-height: 28px;
+        border-radius: 999px;
+        font-weight: 800;
+        border: 1px solid var(--border);
+        background: var(--surface-3);
+        color: var(--text-soft);
+        padding: 0 12px;
+      }
+      .chip.md-chip.chip-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+      .chip.md-chip.chip-soft { background: var(--surface-4); color: var(--text-soft); border-color: var(--border-strong); }
+      .chip.md-chip.chip-warm { background: var(--warning-bg); color: var(--warning-text); border-color: var(--warning-border); }
+      .chip.md-chip.chip-success { background: var(--success-bg); color: var(--success-text); border-color: var(--success-border); }
+      .chip.md-chip.chip-info { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
+      .chip.md-chip.chip-accent {
+        background: color-mix(in srgb, var(--primary) 14%, var(--surface-card));
+        color: var(--primary);
+        border-color: color-mix(in srgb, var(--primary) 28%, var(--border));
+      }
+      .question-counter { margin-left: auto; padding: 8px 14px; border-radius: 999px; background: var(--surface-3); color: var(--muted-2); font-size: 13px; font-weight: 800; }
+      .question-text { font-size: 22px; line-height: 1.55; margin: 0 0 26px; font-weight: 800; letter-spacing: -0.035em; color: var(--text-strong); }
       .question-text-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
       .question-text-toolbar span { color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
       .question-text-controls { display: inline-flex; align-items: center; gap: 8px; }
-      .question-text-size { min-width: 58px; text-align: center; font-size: 12px; font-weight: 900; color: #455a64; background: #f5f7fb; border-radius: 999px; padding: 8px 10px; }
-      .question-text-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: #fff; color: #455a64; font-size: 20px; font-weight: 900; line-height: 1; cursor: pointer; display: grid; place-items: center; transition: .18s; }
-      .question-text-btn:hover { background: #f5f7fb; border-color: #c5cae9; }
+      .question-text-size { min-width: 58px; text-align: center; font-size: 12px; font-weight: 900; color: var(--text-soft); background: var(--surface-3); border-radius: 999px; padding: 8px 10px; }
+      .question-text-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface-card); color: var(--text-soft); font-size: 20px; font-weight: 900; line-height: 1; cursor: pointer; display: grid; place-items: center; transition: .18s; }
+      .question-text-btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
       .question-text-btn:disabled { opacity: .45; cursor: not-allowed; }
       .answers { display: grid; gap: 12px; }
-      .answer-btn { width: 100%; border: 1px solid var(--border); background: #fff; border-radius: 18px; min-height: 68px; display: flex; align-items: center; gap: 16px; padding: 14px 16px; text-align: left; cursor: pointer; transition: .18s; }
-      .answer-btn:hover { border-color: #c5cae9; background: #fafbff; }
-      .answer-btn.selected { border-color: var(--primary); background: #eef2ff; box-shadow: 0 0 0 3px rgba(63,81,181,.1); }
-      .answer-btn.correct { border-color: #43a047; background: #e8f5e9; box-shadow: 0 0 0 3px rgba(67,160,71,.10); }
-      .answer-btn.wrong { border-color: #e53935; background: #ffebee; box-shadow: 0 0 0 3px rgba(229,57,53,.12); }
-      .answer-btn.admin-correct-hint { border-color: #d6e8d8; background: #fcfefc; }
-      .answer-letter { width: 40px; height: 40px; border-radius: 14px; background: #eef2f7; color: #455a64; display: grid; place-items: center; font-weight: 900; flex: 0 0 auto; }
+      .answer-btn { width: 100%; border: 1px solid var(--border); background: var(--surface-card); border-radius: 18px; min-height: 68px; display: flex; align-items: center; gap: 16px; padding: 14px 16px; text-align: left; cursor: pointer; transition: .18s; }
+      .answer-btn:hover { border-color: var(--border-strong); background: var(--surface-2); }
+      .answer-btn.selected { border-color: var(--primary); background: var(--surface-4); box-shadow: 0 0 0 3px rgba(63,81,181,.1); }
+      .answer-btn.correct { border-color: var(--success-border); background: var(--success-bg); box-shadow: 0 0 0 3px rgba(67,160,71,.10); }
+      .answer-btn.wrong { border-color: var(--danger-border); background: var(--danger-bg); box-shadow: 0 0 0 3px rgba(229,57,53,.12); }
+      .answer-btn.admin-correct-hint { border-color: var(--success-border); background: color-mix(in srgb, var(--surface-card) 82%, var(--success-bg)); }
+      .answer-letter { width: 40px; height: 40px; border-radius: 14px; background: var(--surface-3); color: var(--text-soft); display: grid; place-items: center; font-weight: 900; flex: 0 0 auto; }
       .answer-btn.selected .answer-letter { background: var(--primary); color: #fff; }
-      .answer-btn.correct .answer-letter { background: #43a047; color: #fff; }
-      .answer-btn.wrong .answer-letter { background: #e53935; color: #fff; }
-      .answer-text { flex: 1; font-size: 15px; line-height: 1.5; font-weight: 600; color: #37474f; }
-      .answer-btn.correct .answer-text { color: #1b5e20; }
-      .answer-btn.wrong .answer-text { color: #8e2424; }
-      .admin-correct-badge { flex: 0 0 auto; align-self: center; width: 20px; height: 20px; border-radius: 999px; background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 900; line-height: 1; opacity: .95; }
+      .answer-btn.correct .answer-letter { background: var(--success-text); color: #fff; }
+      .answer-btn.wrong .answer-letter { background: var(--danger-text); color: #fff; }
+      .answer-text { flex: 1; font-size: 15px; line-height: 1.5; font-weight: 600; color: var(--text-body); }
+      .answer-btn.correct .answer-text { color: var(--success-text); }
+      .answer-btn.wrong .answer-text { color: var(--danger-text); }
+      .admin-correct-badge { flex: 0 0 auto; align-self: center; width: 20px; height: 20px; border-radius: 999px; background: var(--success-bg); color: var(--success-text); border: 1px solid var(--success-border); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 900; line-height: 1; opacity: .95; }
       .question-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--border); }
       .question-actions .right { display: flex; gap: 10px; }
-      .result-box { margin-top: 22px; padding: 18px; border-radius: 18px; background: #fafbff; border: 1px solid var(--border); }
-      .result-box.correct { background: #f1f8e9; border-color: #c5e1a5; }
-      .result-box.wrong { background: #fff1f1; border-color: #ef9a9a; }
-      .result-box.discursive { background: #f5f7fb; border-color: #cbd5e1; }
+      .result-box { margin-top: 22px; padding: 18px; border-radius: 18px; background: var(--surface-2); border: 1px solid var(--border); }
+      .result-box.correct { background: var(--success-bg); border-color: var(--success-border); }
+      .result-box.wrong { background: var(--danger-bg); border-color: var(--danger-border); }
+      .result-box.discursive { background: var(--surface-3); border-color: var(--border-strong); }
       .result-box h4 { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 18px; font-weight: 900; }
-      .result-box .mini-ia-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 18px; padding: 0 6px; border-radius: 999px; border: 1px solid #d7deea; background: #f8fafc; color: #607d8b; font-size: 10px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; flex: 0 0 auto; }
-      .result-box .comment-source-note { margin: 0 0 8px; color: #78909c; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-      .result-box p { margin: 0; color: #546e7a; line-height: 1.6; white-space: pre-line; }
+      .result-answer-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+      .result-answer-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 999px; font-size: 11px; font-weight: 900; letter-spacing: .03em; text-transform: uppercase; }
+      .result-answer-chip.green { background: var(--success-bg); color: var(--success-text); border: 1px solid var(--success-border); }
+      .result-answer-chip.red { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }
+      .question-ai-rationale { display: grid; gap: 10px; margin-top: 12px; }
+      .ai-rationale-box { border: 1px solid var(--border); background: var(--surface-2); border-radius: 16px; padding: 14px 16px; }
+      .ai-rationale-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; color: var(--text-soft); }
+      .ai-rationale-box p { margin: 0; color: var(--text-body); line-height: 1.65; white-space: pre-line; }
+      .result-box .mini-ia-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 18px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-3); color: var(--muted-2); font-size: 10px; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; flex: 0 0 auto; vertical-align: middle; margin-top: 0; white-space: nowrap; }
+      .result-box .comment-source-note { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+      .result-box p { margin: 0; color: var(--text-soft); line-height: 1.6; white-space: pre-line; }
       .side-summary { display: grid; gap: 16px; }
       .mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-      .mini-stat { background: #fafbff; border: 1px solid var(--border); border-radius: 16px; padding: 14px; }
+      .mini-stat { background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px; padding: 14px; }
       .mini-stat span { color: var(--muted); font-size: 12px; font-weight: 800; }
       .mini-stat b { display: block; margin-top: 4px; font-size: 26px; font-weight: 900; letter-spacing: -0.05em; }
       .simple-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-      .plan-card.featured { border-color: #c5cae9; box-shadow: 0 14px 36px rgba(63,81,181,.14); }
+      .plan-flow-layout { display: grid; gap: 18px; grid-template-columns: 1.4fr 0.85fr; align-items: start; }
+      .plan-checkout-panel { position: sticky; top: 12px; }
+      .plan-card.featured { border-color: var(--border-strong); box-shadow: 0 14px 36px color-mix(in srgb, var(--primary) 16%, transparent); }
+      .technical-note { border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); padding: 12px 14px; }
+      .technical-note summary { cursor: pointer; color: var(--text-soft); font-weight: 800; }
       .admin-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
       .admin-form textarea { min-height: 120px; resize: vertical; padding: 14px 16px; }
       .span-2 { grid-column: span 2; }
@@ -936,16 +1159,20 @@ function AppStyles() {
         .layout { grid-template-columns: 1fr; }
         .sidebar { display: none; }
         .mobile-nav { display: flex; }
-        .dashboard-grid, .question-layout { grid-template-columns: 1fr; }
+        .mobile-admin-toggle { display: block; }
+        .dashboard-hero, .dashboard-primary-grid, .dashboard-secondary-grid, .question-layout, .plan-flow-layout { grid-template-columns: 1fr; }
         .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .simulado-config-grid, .simulado-metrics, .simulado-history-grid, .usuarios-metrics, .usuarios-grid { grid-template-columns: 1fr; }
+        .simulado-config-grid, .simulado-step-grid, .simulado-metrics, .simulado-history-grid, .usuarios-metrics, .usuarios-grid { grid-template-columns: 1fr; }
+        .plan-checkout-panel { position: static; }
       }
       @media (max-width: 700px) {
         .login-page { grid-template-columns: 1fr; }
         .login-hero { display: none; }
         .login-panel { padding: 20px; min-height: 100vh; }
-        .content { padding: 10px 8px 14px; }
+        .content { padding: 10px 6px 14px; }
         .topbar { display: block; }
+        .topbar-actions { margin-top: 12px; justify-content: stretch; }
+        .topbar-actions .theme-toggle { width: 100%; justify-content: center; }
         .simulado-toolbar { margin-top: 12px; }
         .page-title h1 { font-size: 30px; }
         .stat-grid, .simple-grid, .simulado-metrics, .simulado-detail-grid, .usuarios-metrics, .usuario-detail-grid { grid-template-columns: 1fr; }
@@ -979,6 +1206,23 @@ function AppStyles() {
   );
 }
 
+function ThemeToggleButton({
+  themeMode,
+  onToggle,
+}: {
+  themeMode: ThemeMode;
+  onToggle: () => void;
+}) {
+  const nextLabel = themeMode === "dark" ? "Tema claro" : "Tema escuro";
+
+  return (
+    <button className="theme-toggle" type="button" onClick={onToggle} aria-label={nextLabel} title={nextLabel}>
+      <Icon>{themeMode === "dark" ? "light_mode" : "dark_mode"}</Icon>
+      <span>{nextLabel}</span>
+    </button>
+  );
+}
+
 async function readApiError(response: Response, fallback: string): Promise<string> {
   try {
     const payload = await response.json();
@@ -1000,7 +1244,23 @@ function normalizeStudyCategoryValue(value: unknown): StudyCategory {
 }
 
 function getStudyCategoryLabel(category: StudyCategory): string {
-  return category === "estudo_geral" ? "Estudo geral" : "Revalida";
+  return category === "estudo_geral" ? "Apoio geral" : "Revalida";
+}
+
+function getStudyCategoryFocusNote(category: StudyCategory): string {
+  return category === "estudo_geral"
+    ? "Use o apoio geral para reforçar base e repertório sem perder o foco do Revalida."
+    : "Revalida é a trilha principal da sua preparação."
+}
+
+function getPlanDisplayName(plan: { name: string; category?: string | null }): string {
+  if ((plan.category || "revalida") !== "estudo_geral") {
+    return plan.name;
+  }
+
+  return plan.name
+    .replace("Estudo geral", "Apoio geral")
+    .replace("estudo geral", "apoio geral");
 }
 
 type QuestionQueryOptions = {
@@ -1072,24 +1332,139 @@ function getQuestionCommentSourceNote(question: Question): string | null {
   return null;
 }
 
+function isGenericQuestionComment(comment: string | null | undefined): boolean {
+  const normalized = (comment || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  if (!normalized) return true;
+
+  return [
+    "gabarito definitivo oficial do inep",
+    "questao importada integralmente",
+    "questao importada da prova",
+    "padrao de resposta oficial",
+    "resposta oficial",
+    "comentario oficial indisponivel",
+    "sem explicacao disponivel",
+    "cancelada",
+    "questao anulada",
+  ].some((pattern) => normalized.includes(pattern));
+}
+
+function inferQuestionFocus(enunciado: string): string {
+  const normalized = enunciado
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  if (!normalized) return "a resposta pedida";
+  if (normalized.includes("conduta") || normalized.includes("manejo") || normalized.includes("tratamento")) return "conduta";
+  if (normalized.includes("diagnostico") || normalized.includes("hipotese")) return "diagnóstico";
+  if (normalized.includes("exame") || normalized.includes("investigacao")) return "investigação";
+  if (normalized.includes("prevencao") || normalized.includes("vacin")) return "prevenção";
+  if (normalized.includes("interpreta")) return "interpretação";
+  return "a resposta pedida";
+}
+
+function buildWrongAnswerGuidance(question: Question, selectedAnswer?: AlternativeLetter): string {
+  const selectedLabel = selectedAnswer || "nenhuma alternativa";
+  const selectedText = selectedAnswer ? (question.alternativas?.[selectedAnswer] || "").trim() : "";
+  const correctLetter = question.gabarito;
+  const correctText = (question.alternativas?.[correctLetter] || "").trim();
+  const comment = (question.comentario || "").trim();
+  const hasUsefulComment = !isGenericQuestionComment(comment);
+  const focus = inferQuestionFocus(question.enunciado || "");
+
+  const parts: string[] = [];
+
+  parts.push(
+    selectedAnswer
+      ? `Você marcou ${selectedLabel}, mas a banca fechou em ${correctLetter}. O ponto principal aqui é perceber por que a sua escolha parece plausível à primeira leitura, mas não responde melhor ao que foi pedido.`
+      : `A banca fechou em ${correctLetter}. Vale usar esta questão para entender qual linha de raciocínio leva melhor à resposta esperada.`
+  );
+
+  if (selectedText && correctText) {
+    parts.push(
+      `A alternativa ${selectedLabel} fala em "${selectedText}". Já a correta, ${correctLetter}, aponta para "${correctText}". Esse contraste costuma mostrar exatamente onde o raciocínio desviou.`
+    );
+  } else if (correctText) {
+    parts.push(`A alternativa correta é ${correctLetter}: "${correctText}".`);
+  } else {
+    parts.push(`A alternativa correta é ${correctLetter}.`);
+  }
+
+  parts.push(
+    `Aqui o foco da banca está em ${focus}. Então o critério não é escolher a opção que soa mais familiar, e sim a que responde de forma mais precisa ao que o enunciado realmente pergunta.`
+  );
+
+  if (hasUsefulComment) {
+    parts.push(`Pista de revisão: ${comment}`);
+  } else {
+    parts.push(
+      `Nesta questão, o comentário disponível é raso demais para ensinar sozinho. O melhor caminho é reler o final do enunciado e eliminar a alternativa que não entrega exatamente a resposta pedida, mesmo que ela pareça parcialmente correta.`
+    );
+  }
+
+  if (selectedText && correctText) {
+    parts.push(
+      `Regra prática: quando duas opções parecem próximas, compare primeiro o verbo da pergunta e depois o núcleo da alternativa. Se a pergunta quer ${focus}, a resposta certa precisa entregar ${focus}, não apenas tocar no mesmo tema.`
+    );
+  }
+
+  return parts.join("\n\n");
+}
+
+function buildGenericCommentFallback(question: Question): string {
+  const correctLetter = question.gabarito;
+  const correctText = (question.alternativas?.[correctLetter] || "").trim();
+  const focus = inferQuestionFocus(question.enunciado || "");
+  const tema = (question.tema || "").trim();
+
+  const parts: string[] = [];
+
+  if (correctText) {
+    parts.push(
+      `A alternativa correta é ${correctLetter} porque é a que melhor responde ao que a banca pediu. Aqui, o centro do raciocínio está em "${correctText}".`
+    );
+  } else {
+    parts.push(
+      `A alternativa correta é ${correctLetter} porque é a que melhor responde ao que a banca pediu.`
+    );
+  }
+
+  parts.push(
+    `Nesta questão, o foco principal é ${focus}. Em provas como o Revalida, costuma errar quem escolhe uma opção ligada ao mesmo tema, mas que não entrega exatamente ${focus}.`
+  );
+
+  if (tema) {
+    parts.push(
+      `Como revisão, vale reler esta questão pensando no eixo de ${tema.toLowerCase()} e perguntar: qual alternativa resolve melhor o problema apresentado, e não apenas qual parece familiar?`
+    );
+  } else {
+    parts.push(
+      `Como revisão, vale reler o final do enunciado e perguntar: qual alternativa resolve melhor o problema apresentado, e não apenas qual parece familiar?`
+    );
+  }
+
+  return parts.join("\n\n");
+}
+
 function getQuestionCommentLabel(
   question: Question,
-  mode: string,
+  adminCommentFilterSource: CommentFilterSource | null,
 ): string | null {
   if (hasAiGeneratedComment(question)) {
     return "Gerado por IA";
   }
 
-  if (mode === "questoes_sem_ia") {
+  if (adminCommentFilterSource === "not_ai") {
     return "Sem comentário IA";
   }
 
-  return null;
-}
-
-function getAdminCommentFilterSource(mode: string): CommentFilterSource | null {
-  if (mode === "questoes_ia") return "ai";
-  if (mode === "questoes_sem_ia") return "not_ai";
   return null;
 }
 
@@ -1354,6 +1729,12 @@ function normalizeMonthlyQuestionLimit(value?: number | null): number {
   return Math.min(MAX_MONTHLY_QUESTION_LIMIT, Math.max(1, Math.round(value)));
 }
 
+function normalizeMonthlySimulationLimit(value?: number | null): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.round(value));
+}
+
 function formatCount(value: number): string {
   return new Intl.NumberFormat("pt-BR").format(Math.max(0, Math.floor(value)));
 }
@@ -1378,6 +1759,12 @@ function formatQuestionCountLabel(value: number): string {
 function formatMinuteCountLabel(value: number): string {
   const safeValue = Math.max(0, Math.floor(value));
   return `${formatCount(safeValue)} ${safeValue === 1 ? "minuto" : "minutos"}`;
+}
+
+function formatSimulationLimitLabel(value?: number | null): string {
+  const normalized = normalizeMonthlySimulationLimit(value);
+  if (normalized === null) return "Ilimitados";
+  return `${formatCount(normalized)}/mês`;
 }
 
 function formatCardNumber(value: string): string {
@@ -1659,6 +2046,30 @@ function loadStoredStudyCategory(): StudyCategory {
   }
 }
 
+function getSystemThemeMode(): ThemeMode {
+  if (typeof window === "undefined") return "light";
+
+  try {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function loadStoredThemeMode(): ThemeMode {
+  if (typeof window === "undefined") return "light";
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return getSystemThemeMode();
+
+    const parsed = JSON.parse(raw) as { themeMode?: unknown };
+    return parsed.themeMode === "dark" ? "dark" : (parsed.themeMode === "light" ? "light" : getSystemThemeMode());
+  } catch {
+    return getSystemThemeMode();
+  }
+}
+
 function loadStoredQuestionPhase(): QuestionPhase {
   if (typeof window === "undefined") return DEFAULT_QUESTION_PHASE;
 
@@ -1723,6 +2134,16 @@ function loadStoredSimuladoCategories(): StudyCategory[] {
   }
 }
 
+function loadSessionHiddenAdminMenu(): boolean {
+  if (typeof window === "undefined") return false;
+
+  try {
+    return window.sessionStorage.getItem(ADMIN_MENU_SESSION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export default function RevalidaQuestoesMVP() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<DashboardUser | null>(null);
@@ -1751,6 +2172,8 @@ export default function RevalidaQuestoesMVP() {
   const [selectedSystemUserId, setSelectedSystemUserId] = useState<string | null>(null);
   const [systemUsersQuery, setSystemUsersQuery] = useState("");
   const [questionTextSize, setQuestionTextSize] = useState(DEFAULT_QUESTION_TEXT_SIZE);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => loadStoredThemeMode());
+  const [hideAdminMenuForSession, setHideAdminMenuForSession] = useState(loadSessionHiddenAdminMenu);
   const [questionBankTotal, setQuestionBankTotal] = useState(0);
   const [questionBankTotalLoaded, setQuestionBankTotalLoaded] = useState(false);
   const [billingPlans, setBillingPlans] = useState<BillingPlan[]>([]);
@@ -1795,6 +2218,8 @@ export default function RevalidaQuestoesMVP() {
   const [studyCategory, setStudyCategory] = useState<StudyCategory>(() => loadStoredStudyCategory());
   const [questionPhase, setQuestionPhase] = useState<QuestionPhase>(() => loadStoredQuestionPhase());
   const [questionFormatFilter, setQuestionFormatFilter] = useState<QuestionFormatFilter>(() => loadStoredQuestionFormatFilter());
+  const [adminCommentFilterView, setAdminCommentFilterView] = useState<AdminCommentFilterView>("all");
+  const [showQuestionAdvancedFilters, setShowQuestionAdvancedFilters] = useState(false);
   const [simuladoReviewMode, setSimuladoReviewMode] = useState<SimuladoReviewMode>(() => loadStoredSimuladoReviewMode());
   const [simuladoCategories, setSimuladoCategories] = useState<StudyCategory[]>(() => loadStoredSimuladoCategories());
   const [simuladoQuestionPool, setSimuladoQuestionPool] = useState<Question[]>([]);
@@ -1814,6 +2239,7 @@ export default function RevalidaQuestoesMVP() {
   const [aiCommentCurrentIndex, setAiCommentCurrentIndex] = useState(0);
   const [aiCommentAnswers, setAiCommentAnswers] = useState<Partial<Record<number, AlternativeLetter>>>({});
   const [aiCommentShowResult, setAiCommentShowResult] = useState<Partial<Record<number, boolean>>>({});
+  const [aiRationaleByQuestion, setAiRationaleByQuestion] = useState<Partial<Record<number, boolean>>>({});
   const [adminForm, setAdminForm] = useState<AdminFormState>({
     area: "Clínica Médica",
     tema: "Novo tema",
@@ -1829,7 +2255,9 @@ export default function RevalidaQuestoesMVP() {
   });
   const isAdmin = Boolean(user?.is_admin);
   const aiEnabled = Boolean(user?.ai_enabled ?? true);
-  const adminCommentFilterSource = getAdminCommentFilterSource(mode);
+  const adminCommentFilterSource = isAdmin && adminCommentFilterView !== "all"
+    ? adminCommentFilterView
+    : null;
   const isAdminFilteredQuestionMode = adminCommentFilterSource !== null;
   const monthlyQuestionLimit = normalizeMonthlyQuestionLimit(
     studyCategory === "estudo_geral"
@@ -1889,6 +2317,8 @@ export default function RevalidaQuestoesMVP() {
     setSimuladoQuestionTarget(DEFAULT_SIMULADO_QUESTION_COUNT);
     setQuestionPhase(DEFAULT_QUESTION_PHASE);
     setQuestionFormatFilter("all");
+    setAdminCommentFilterView("all");
+    setShowQuestionAdvancedFilters(false);
     setSimuladoReviewMode(DEFAULT_SIMULADO_REVIEW_MODE);
     setSimuladoCategories([DEFAULT_STUDY_CATEGORY]);
     setSimuladoQuestionPool([]);
@@ -1912,8 +2342,10 @@ export default function RevalidaQuestoesMVP() {
     setAiCommentAnswers({});
     setShowResult({});
     setAiCommentShowResult({});
+    setAiRationaleByQuestion({});
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(QUESTION_ORDER_SEED_KEY);
+    setThemeMode(getSystemThemeMode());
   }
 
   async function refreshQuestions(
@@ -2088,6 +2520,7 @@ export default function RevalidaQuestoesMVP() {
           setName(parsed.user.name || "");
           setEmail(parsed.user.email || "");
           setQuestionTextSize(normalizeQuestionTextSize(parsed.user.question_text_size));
+          setThemeMode(parsed.themeMode === "dark" ? "dark" : (parsed.themeMode === "light" ? "light" : getSystemThemeMode()));
           setQuestionPhase(
             typeof parsed.questionPhase === "string" && (parsed.questionPhase === "first" || parsed.questionPhase === "second" || parsed.questionPhase === "all")
               ? parsed.questionPhase
@@ -2109,7 +2542,11 @@ export default function RevalidaQuestoesMVP() {
               : [DEFAULT_STUDY_CATEGORY]
           );
         }
-        setMode(parsed.mode || "dashboard");
+        setMode(
+          parsed.mode === "questoes_ia" || parsed.mode === "questoes_sem_ia"
+            ? "questoes"
+            : (parsed.mode || "dashboard")
+        );
         setArea(parsed.area || "Todas");
         setCurrentIndex(parsed.currentIndex || 0);
         setAnswers(parsed.answers || {});
@@ -2192,6 +2629,7 @@ export default function RevalidaQuestoesMVP() {
         JSON.stringify({
           token,
           user,
+          themeMode,
           mode,
           studyCategory,
           questionPhase,
@@ -2212,6 +2650,7 @@ export default function RevalidaQuestoesMVP() {
   }, [
     token,
     user,
+    themeMode,
     mode,
     studyCategory,
     questionPhase,
@@ -2283,6 +2722,28 @@ export default function RevalidaQuestoesMVP() {
   }, [token, user]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    try {
+      if (hideAdminMenuForSession) {
+        window.sessionStorage.setItem(ADMIN_MENU_SESSION_KEY, "1");
+      } else {
+        window.sessionStorage.removeItem(ADMIN_MENU_SESSION_KEY);
+      }
+    } catch {
+      // ignore session storage failures
+    }
+  }, [hideAdminMenuForSession]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+
+    document.documentElement.dataset.theme = themeMode;
+    document.documentElement.style.colorScheme = themeMode;
+    document.body.dataset.theme = themeMode;
+  }, [themeMode]);
+
+  useEffect(() => {
     if (!token) return;
 
     let cancelled = false;
@@ -2327,8 +2788,13 @@ export default function RevalidaQuestoesMVP() {
   }, [user?.id, user?.question_text_size]);
 
   useEffect(() => {
-    if (!isAdmin && (mode === "admin" || mode === "usuarios" || mode === "questoes_ia" || mode === "questoes_sem_ia")) {
+    if (!isAdmin && (mode === "admin" || mode === "usuarios")) {
       setMode("dashboard");
+      return;
+    }
+
+    if (!isAdmin) {
+      setAdminCommentFilterView("all");
     }
   }, [isAdmin, mode]);
 
@@ -2496,7 +2962,6 @@ export default function RevalidaQuestoesMVP() {
   );
   const activeQuestions = simuladoActive ? simuladoQuestions : filteredQuestions;
   const questionPageRevealAnswer = !simuladoActive || simuladoReviewMode === "treino";
-  const simuladoCanStart = !questionsLoading && !simuladoQuestionPoolLoading && simuladoQuestions.length > 0;
   const simuladoQuestionInputValue = questionsLoading
     ? simuladoQuestionTarget
     : (simuladoEligibleQuestions.length
@@ -2546,14 +3011,39 @@ export default function RevalidaQuestoesMVP() {
   const questionPageAccuracy = isAdminFilteredQuestionMode ? aiCommentAccuracy : accuracy;
   const questionPageVisibleTotal = isAdminFilteredQuestionMode ? visibleAiCommentQuestionBankTotal : visibleQuestionBankTotal;
   const questionPageUsesSimulado = !isAdminFilteredQuestionMode && simuladoActive;
+  const studyCategoryFocusNote = getStudyCategoryFocusNote(studyCategory);
+  const dashboardHeroTitle = studyCategory === "estudo_geral" ? "Apoio complementar" : "Preparação Revalida";
+  const dashboardHeroDescription = studyCategory === "estudo_geral"
+    ? "Reforce base clínica e repertório sem sair da sua preparação para o Revalida."
+    : "Treine 1ª e 2ª fase com questões, revisão e simulados no mesmo fluxo.";
   const questionPageSessionTitle = questionPageUsesSimulado
     ? "Simulado"
-    : (mode === "questoes_sem_ia" ? "Questões sem IA" : (isAiQuestionMode ? "Questões IA" : "Sessão"));
+    : (adminCommentFilterSource === "not_ai" ? "Questões sem IA" : (isAiQuestionMode ? "Questões IA" : "Sessão"));
   const questionPageSessionDescription = questionPageUsesSimulado
     ? "Resumo rápido do simulado atual."
-    : (mode === "questoes_sem_ia"
+    : (adminCommentFilterSource === "not_ai"
       ? "Recorte só com comentários não gerados por IA."
       : (isAiQuestionMode ? "Recorte só com comentários gerados por IA." : "Resumo rápido do estudo."));
+  const questionPageHeaderDescription = questionPageUsesSimulado
+    ? "Resolva uma questão por vez com foco total no simulado em andamento."
+    : (adminCommentFilterSource === "ai"
+      ? "Banco filtrado para comentários gerados por IA."
+      : (adminCommentFilterSource === "not_ai"
+        ? "Banco filtrado para comentários oficiais ou sem IA."
+        : (studyCategory === "estudo_geral"
+          ? "Use o banco complementar para reforçar base e interpretação sem perder o foco do Revalida."
+          : "Banco principal de treino para a 1ª e 2ª fase do Revalida.")));
+  const questionFilterSummary = [
+    `Categoria: ${getStudyCategoryLabel(studyCategory)}`,
+    `Área: ${questionPageArea}`,
+    `Formato: ${QUESTION_FORMAT_OPTIONS.find((item) => item.value === questionFormatFilter)?.label || "Todas"}`,
+    `Fase: ${QUESTION_PHASE_OPTIONS.find((item) => item.value === questionPhase)?.label || "1ª fase"}`,
+  ];
+  if (isAdmin && adminCommentFilterSource === "ai") {
+    questionFilterSummary.push("Comentários IA");
+  } else if (isAdmin && adminCommentFilterSource === "not_ai") {
+    questionFilterSummary.push("Comentários sem IA");
+  }
   const respondedLabel = questionsLoading ? "Carregando..." : `${answeredCount}/${questions.length}`;
   const correctLabel = questionsLoading ? "Carregando..." : `${correctCount}`;
   const progressLabel = questionsLoading ? "Carregando..." : `${progress}%`;
@@ -2607,8 +3097,31 @@ export default function RevalidaQuestoesMVP() {
     };
   });
 
+  const showAdminMenuSections = isAdmin && !hideAdminMenuForSession;
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const menuNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || showAdminMenuSections);
+  const primaryNavItems = menuNavItems.filter((item) => item.key !== "admin" && item.key !== "usuarios");
+  const adminNavItems = menuNavItems.filter((item) => item.key === "admin" || item.key === "usuarios");
+  const adminReviewNavItems: Array<{ key: AdminCommentFilterView; label: string; icon: string }> = showAdminMenuSections
+    ? [
+        { key: "ai", label: "Questões IA", icon: "auto_awesome" },
+        { key: "not_ai", label: "Questões sem IA", icon: "fact_check" },
+      ]
+    : [];
   const page = visibleNavItems.find((item) => item.key === mode) || visibleNavItems[0];
+  const pageDescription = mode === "dashboard"
+    ? "Painel da sua preparação para o Revalida"
+    : mode === "questoes"
+      ? questionPageHeaderDescription
+      : mode === "simulado"
+        ? "Monte, acompanhe e revise simulados com cara de prova"
+      : mode === "planos"
+          ? "Escolha seu plano Revalida e adicione apoio complementar se quiser"
+          : mode === "usuarios"
+            ? "Lista de usuários do sistema"
+            : mode === "ranking"
+              ? "Compare seu desempenho com o ranking atual"
+              : "Cadastro e manutenção do banco";
 
   const AVAILABLE_PAYMENT_GATEWAYS = [
     { key: "stripe", label: "Stripe", description: "Cartões, PIX e wallets via Stripe." },
@@ -2645,13 +3158,59 @@ export default function RevalidaQuestoesMVP() {
   const visibleBillingPlans = billingPlans.length
     ? billingPlans
     : [
-        { code: "free", name: "Grátis", category: "revalida", price_cents: 0, monthly_question_limit: 1000, description: "Para testar a plataforma.", is_current: currentPlanCodesByCategory.revalida === "free" },
-        { code: "pro", name: "Pro", category: "revalida", price_cents: 2900, monthly_question_limit: 5000, description: "Banco completo e ritmo forte de estudo.", is_current: currentPlanCodesByCategory.revalida === "pro" },
-        { code: "mentoria", name: "Mentoria", category: "revalida", price_cents: 9900, monthly_question_limit: 10000, description: "Pro + acompanhamento individual.", is_current: currentPlanCodesByCategory.revalida === "mentoria" },
-        { code: "free_geral", name: "Grátis (Estudo geral)", category: "estudo_geral", price_cents: 0, monthly_question_limit: 1000, description: "Para testar a plataforma (conteúdo geral).", is_current: currentPlanCodesByCategory.estudo_geral === "free_geral" },
-        { code: "pro_geral", name: "Pro (Estudo geral)", category: "estudo_geral", price_cents: 2900, monthly_question_limit: 5000, description: "Banco completo para estudo geral.", is_current: currentPlanCodesByCategory.estudo_geral === "pro_geral" },
-        { code: "mentoria_geral", name: "Mentoria (Estudo geral)", category: "estudo_geral", price_cents: 9900, monthly_question_limit: 10000, description: "Pro + acompanhamento individual (conteúdo geral).", is_current: currentPlanCodesByCategory.estudo_geral === "mentoria_geral" },
+        { code: "free", name: "Grátis", category: "revalida", price_cents: 0, monthly_question_limit: 1000, monthly_simulation_limit: null, description: "Para testar a plataforma.", is_current: currentPlanCodesByCategory.revalida === "free" },
+        { code: "pro", name: "Pro", category: "revalida", price_cents: 2900, monthly_question_limit: 5000, monthly_simulation_limit: 40, description: "Banco completo e ritmo forte de estudo.", is_current: currentPlanCodesByCategory.revalida === "pro" },
+        { code: "mentoria", name: "Mentoria", category: "revalida", price_cents: 9900, monthly_question_limit: 10000, monthly_simulation_limit: 120, description: "Pro + acompanhamento individual.", is_current: currentPlanCodesByCategory.revalida === "mentoria" },
+        { code: "free_geral", name: "Grátis (Apoio geral)", category: "estudo_geral", price_cents: 0, monthly_question_limit: 1000, monthly_simulation_limit: null, description: "Para testar o banco complementar.", is_current: currentPlanCodesByCategory.estudo_geral === "free_geral" },
+        { code: "pro_geral", name: "Pro (Apoio geral)", category: "estudo_geral", price_cents: 2900, monthly_question_limit: 5000, monthly_simulation_limit: 40, description: "Banco complementar para reforçar base e repertório.", is_current: currentPlanCodesByCategory.estudo_geral === "pro_geral" },
+        { code: "mentoria_geral", name: "Mentoria (Apoio geral)", category: "estudo_geral", price_cents: 9900, monthly_question_limit: 10000, monthly_simulation_limit: 120, description: "Apoio complementar com acompanhamento individual.", is_current: currentPlanCodesByCategory.estudo_geral === "mentoria_geral" },
       ];
+
+  const resolveSimulationLimitForCategory = (category: StudyCategory): number | null => {
+    const currentPlan = user?.current_plans_by_category?.[category];
+    const directLimit = normalizeMonthlySimulationLimit(currentPlan?.monthly_simulation_limit);
+    if (directLimit !== null) {
+      return directLimit;
+    }
+
+    const code = currentPlanCodesByCategory[category];
+    const fallbackPlan = visibleBillingPlans.find((plan) => plan.code === code && (plan.category || "revalida") === category);
+    return normalizeMonthlySimulationLimit(fallbackPlan?.monthly_simulation_limit);
+  };
+
+  const monthlySimulationCount = useMemo(() => {
+    const now = new Date();
+    return simulationHistory.filter((record) => {
+      const rawDate = record.started_at || record.ended_at;
+      if (!rawDate) return false;
+      const parsed = new Date(rawDate);
+      if (Number.isNaN(parsed.getTime())) return false;
+
+      return parsed.getFullYear() === now.getFullYear() && parsed.getMonth() === now.getMonth();
+    }).length;
+  }, [simulationHistory]);
+
+  const simuladoMonthlySimulationLimit = useMemo(() => {
+    const selected = Array.from(new Set(simuladoCategories.length ? simuladoCategories : [studyCategory]));
+    const limits = selected.map((category) => resolveSimulationLimitForCategory(category));
+    if (limits.every((value) => value === null)) return null;
+
+    const numericLimits = limits.filter((value): value is number => value !== null);
+    return numericLimits.length ? Math.min(...numericLimits) : null;
+  }, [currentPlanCodesByCategory.estudo_geral, currentPlanCodesByCategory.revalida, simuladoCategories, studyCategory, user?.current_plans_by_category, visibleBillingPlans]);
+
+  const simuladoRemainingThisMonth = simuladoMonthlySimulationLimit === null
+    ? null
+    : Math.max(0, simuladoMonthlySimulationLimit - monthlySimulationCount);
+  const simuladoLimitReached = simuladoMonthlySimulationLimit !== null && monthlySimulationCount >= simuladoMonthlySimulationLimit;
+  const simuladoCanStart = !questionsLoading
+    && !simuladoQuestionPoolLoading
+    && !simulationHistoryLoading
+    && !simuladoLimitReached
+    && simuladoQuestions.length > 0;
+  const simuladoUsageSummary = simuladoMonthlySimulationLimit === null
+    ? `Simulados neste mês: ${formatCount(monthlySimulationCount)} · ilimitados no plano atual`
+    : `Simulados neste mês: ${formatCount(monthlySimulationCount)} de ${formatCount(simuladoMonthlySimulationLimit)} · restam ${formatCount(simuladoRemainingThisMonth ?? 0)}`;
 
   const billingPlansByCategory = useMemo(() => {
     const revalida = visibleBillingPlans.filter((plan) => (plan.category || "revalida") === "revalida");
@@ -2673,6 +3232,15 @@ export default function RevalidaQuestoesMVP() {
       : visibleBillingPlans[0].code;
     setSelectedPlanCode(fallback);
   }, [currentPlanCode, selectedPlanCode, visibleBillingPlans]);
+
+  useEffect(() => {
+    if (!areas.includes(area)) {
+      setArea("Todas");
+      return;
+    }
+
+    setCurrentIndex((prev) => Math.min(prev, Math.max(filteredQuestions.length - 1, 0)));
+  }, [areas, area, filteredQuestions.length]);
 
   useEffect(() => {
     if (!aiCommentAreas.includes(aiCommentArea)) {
@@ -2968,6 +3536,26 @@ export default function RevalidaQuestoesMVP() {
     setCurrentIndex(0);
   }
 
+  function resetQuestionPageFilters() {
+    if (simuladoActive && !isAdminFilteredQuestionMode) return;
+
+    setArea("Todas");
+    setCurrentIndex(0);
+    setAiCommentArea("Todas");
+    setAiCommentCurrentIndex(0);
+    setQuestionFormatFilter("all");
+    setAdminCommentFilterView("all");
+  }
+
+  function restoreDefaultQuestionBank() {
+    if (simuladoActive && !isAdminFilteredQuestionMode) return;
+
+    resetQuestionPageFilters();
+    setStudyCategory(DEFAULT_STUDY_CATEGORY);
+    setQuestionPhase(DEFAULT_QUESTION_PHASE);
+    void refreshQuestions(false, DEFAULT_STUDY_CATEGORY, DEFAULT_QUESTION_PHASE);
+  }
+
   function changeStudyCategory(value: StudyCategory) {
     if ((simuladoActive && !isAdminFilteredQuestionMode) || value === studyCategory) return;
     setStudyCategory(value);
@@ -3034,9 +3622,16 @@ export default function RevalidaQuestoesMVP() {
     setAiCommentAnswers((prev) => ({ ...prev, [aiCommentCurrent.id]: letter }));
   }
 
+  function toggleAiRationale(questionId: number) {
+    setAiRationaleByQuestion((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  }
+
   function confirmAnswer() {
     if (!current || showResult[current.id]) return;
     if (!isDiscursiveQuestion(current) && !answers[current.id]) return;
+
+    setShowResult((prev) => ({ ...prev, [current.id]: true }));
+
     void (async () => {
       if (token) {
         try {
@@ -3075,6 +3670,9 @@ export default function RevalidaQuestoesMVP() {
   function confirmAiCommentAnswer() {
     if (!aiCommentCurrent || aiCommentShowResult[aiCommentCurrent.id]) return;
     if (!isDiscursiveQuestion(aiCommentCurrent) && !aiCommentAnswers[aiCommentCurrent.id]) return;
+
+    setAiCommentShowResult((prev) => ({ ...prev, [aiCommentCurrent.id]: true }));
+
     void (async () => {
       if (token) {
         try {
@@ -3178,6 +3776,29 @@ export default function RevalidaQuestoesMVP() {
     );
   }
 
+  function openQuestionView(view: AdminCommentFilterView = "all") {
+    if (view === "all") {
+      setAdminCommentFilterView("all");
+      setMode("questoes");
+      return;
+    }
+
+    setAdminCommentFilterView(view);
+    setShowQuestionAdvancedFilters(true);
+    setAiCommentArea("Todas");
+    setAiCommentCurrentIndex(0);
+    setMode("questoes");
+  }
+
+  function handleNavSelection(key: string) {
+    if (key === "questoes") {
+      openQuestionView("all");
+      return;
+    }
+
+    setMode(key);
+  }
+
   function buildSimulationRecord(status: SimulationStatus): SimulationRecord {
     const elapsedSeconds = Math.min(simuladoElapsedSeconds, simuladoDurationSeconds);
     const answeredQuestions = simuladoQuestions.filter((q) => Boolean(answers[q.id])).length;
@@ -3263,7 +3884,16 @@ export default function RevalidaQuestoesMVP() {
   }
 
   function startSimulado() {
-    if (simuladoActive || !simuladoCanStart) return;
+    if (simuladoActive) return;
+    if (simulationHistoryLoading) {
+      window.alert("Aguarde o histórico carregar para validar o limite mensal de simulados.");
+      return;
+    }
+    if (simuladoLimitReached) {
+      window.alert("Você atingiu o limite mensal de simulados do plano atual.");
+      return;
+    }
+    if (!simuladoCanStart) return;
 
     simuladoFinalizeLockRef.current = false;
     const nextSeed = Math.floor(Math.random() * 2_147_483_647) || 1;
@@ -3347,23 +3977,28 @@ export default function RevalidaQuestoesMVP() {
               <div className="brand-logo"><Icon>local_library</Icon></div>
               <div>
                 <h1>Revalida</h1>
-                <p>Questões & simulados</p>
+                <p>Preparação focada</p>
               </div>
             </div>
 
             <div className="hero-copy">
-              <h2>Estude medicina com dados, revisão e consistência.</h2>
-              <p>Um banco de questões para Revalida e estudo geral, com comentários, caderno de erros, dashboard e simulados.</p>
+              <h2>Prepare-se para o Revalida com foco, repetição e revisão.</h2>
+              <p>Questões, discursivas, simulados e apoio complementar para sustentar sua aprovação sem dispersar o estudo.</p>
             </div>
 
             <div className="hero-stats">
-              <div className="hero-stat"><b>20</b><span>questões por dia</span></div>
-              <div className="hero-stat"><b>5</b><span>grandes áreas</span></div>
-              <div className="hero-stat"><b>2</b><span>trilhas de estudo</span></div>
+              <div className="hero-stat"><b>1ª</b><span>fase objetiva</span></div>
+              <div className="hero-stat"><b>2ª</b><span>fase discursiva</span></div>
+              <div className="hero-stat"><b>+</b><span>apoio de base</span></div>
             </div>
           </section>
 
           <section className="login-panel">
+            <div className="login-panel-inner">
+            <ThemeToggleButton
+              themeMode={themeMode}
+              onToggle={() => setThemeMode((prev) => (prev === "dark" ? "light" : "dark"))}
+            />
             <div className="card login-card">
               <div className="card-content">
                 <h3>{isRegister ? "Criar conta" : "Entrar"}</h3>
@@ -3388,7 +4023,7 @@ export default function RevalidaQuestoesMVP() {
                   </div>
 
                   {authError && (
-                    <div style={{ marginBottom: 18, padding: "12px 16px", borderRadius: 12, background: "#ffebee", color: "#c62828", fontSize: 14, fontWeight: 600 }}>
+                    <div style={{ marginBottom: 18, padding: "12px 16px", borderRadius: 12, background: "var(--danger-bg)", color: "var(--danger-text)", fontSize: 14, fontWeight: 600 }}>
                       {authError}
                     </div>
                   )}
@@ -3411,7 +4046,7 @@ export default function RevalidaQuestoesMVP() {
 
                   <button
                     className="md-btn"
-                    style={{ background: "transparent", color: "#607d8b", fontSize: 14, fontWeight: 700, height: 40 }}
+                    style={{ background: "transparent", color: "var(--muted-2)", fontSize: 14, fontWeight: 700, height: 40 }}
                     onClick={() => { setIsRegister(!isRegister); setAuthError(""); }}
                     type="button"
                   >
@@ -3419,6 +4054,7 @@ export default function RevalidaQuestoesMVP() {
                   </button>
                 </div>
               </div>
+            </div>
             </div>
           </section>
         </div>
@@ -3447,30 +4083,116 @@ export default function RevalidaQuestoesMVP() {
               <div className="logo"><Icon>local_library</Icon></div>
               <div>
                 <h2>Revalida</h2>
-                <p>Questões & simulados</p>
+                <p>Preparação focada</p>
               </div>
             </div>
 
-            <nav className="nav-list">
-              {visibleNavItems.map((item) => (
-                <button key={item.key} className={`nav-btn ${mode === item.key ? "active" : ""}`} onClick={() => setMode(item.key)}>
-                  <Icon>{item.icon}</Icon>
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </nav>
+            <div className="nav-list" role="navigation" aria-label="Navegacao principal">
+              <div className="sidebar-nav-section">
+                <span className="sidebar-section-label">Estudo</span>
+                {primaryNavItems.map((item) => {
+                  const isCurrent = item.key === "questoes"
+                    ? mode === "questoes" && adminCommentFilterView === "all"
+                    : mode === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className="nav-btn"
+                      data-current={isCurrent ? "true" : "false"}
+                      style={{
+                        width: "100%",
+                        backgroundColor: isCurrent ? "var(--nav-active-bg)" : "transparent",
+                        color: isCurrent ? "var(--primary)" : "var(--muted-2)",
+                        boxShadow: isCurrent ? "inset 0 0 0 1px rgba(63,81,181,.04)" : "none",
+                      }}
+                      onClick={() => handleNavSelection(item.key)}
+                    >
+                      <span className="nav-btn-icon">
+                        <Icon>{item.icon}</Icon>
+                      </span>
+                      <span className="nav-btn-label">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-            <div className="sidebar-user">
-              {user?.avatar_url ? (
-                <img src={user.avatar_url} alt={user.name} style={{ width: 48, height: 48, borderRadius: "50%", marginBottom: 8 }} />
-              ) : (
-                <div style={{ width: 48, height: 48, borderRadius: "50%", background: "var(--primary)", color: "#fff", display: "grid", placeItems: "center", marginBottom: 8, fontSize: 20, fontWeight: 900 }}>
-                  {user?.name?.charAt(0).toUpperCase() || "?"}
+              {isAdmin && adminNavItems.length > 0 && (
+                <div className="sidebar-nav-section">
+                  <span className="sidebar-section-label">Administração</span>
+                  {adminNavItems.map((item) => {
+                    const isCurrent = mode === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="nav-btn"
+                        data-current={isCurrent ? "true" : "false"}
+                        style={{
+                          width: "100%",
+                          backgroundColor: isCurrent ? "var(--nav-active-bg)" : "transparent",
+                          color: isCurrent ? "var(--primary)" : "var(--muted-2)",
+                          boxShadow: isCurrent ? "inset 0 0 0 1px rgba(63,81,181,.04)" : "none",
+                        }}
+                        onClick={() => handleNavSelection(item.key)}
+                      >
+                        <span className="nav-btn-icon">
+                          <Icon>{item.icon}</Icon>
+                        </span>
+                        <span className="nav-btn-label">{item.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
-              <b>{user?.name}</b>
-              {isAdmin && <span className="sidebar-role-badge">Admin</span>}
-              <span>{user?.email}</span>
+
+              {isAdmin && adminReviewNavItems.length > 0 && (
+                <div className="sidebar-nav-section">
+                  <span className="sidebar-section-label">Conferência</span>
+                  {adminReviewNavItems.map((item) => {
+                    const isCurrent = mode === "questoes" && adminCommentFilterView === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="nav-btn"
+                        data-current={isCurrent ? "true" : "false"}
+                        style={{
+                          width: "100%",
+                          backgroundColor: isCurrent ? "var(--nav-active-bg)" : "transparent",
+                          color: isCurrent ? "var(--primary)" : "var(--muted-2)",
+                          boxShadow: isCurrent ? "inset 0 0 0 1px rgba(63,81,181,.04)" : "none",
+                        }}
+                        onClick={() => openQuestionView(item.key as AdminCommentFilterView)}
+                      >
+                        <span className="nav-btn-icon">
+                          <Icon>{item.icon}</Icon>
+                        </span>
+                        <span className="nav-btn-label">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="sidebar-user">
+              <div className="sidebar-user-head">
+                {user?.avatar_url ? (
+                  <img src={user.avatar_url} alt={user.name} className="sidebar-avatar" />
+                ) : (
+                  <div className="sidebar-avatar sidebar-avatar-fallback">
+                    {user?.name?.charAt(0).toUpperCase() || "?"}
+                  </div>
+                )}
+                <div className="sidebar-user-copy">
+                  <div className="sidebar-user-title-row">
+                    <b>{user?.name}</b>
+                    {isAdmin && <span className="sidebar-role-badge">Admin</span>}
+                  </div>
+                  <span className="sidebar-user-email">{user?.email}</span>
+                </div>
+              </div>
               <div className="sidebar-preference">
                 <div className="sidebar-preference-copy">
                   <strong>IA do sistema</strong>
@@ -3480,6 +4202,19 @@ export default function RevalidaQuestoesMVP() {
                   {aiEnabled ? "Ligada" : "Desligada"}
                 </span>
               </div>
+              {isAdmin && (
+                <label className="sidebar-session-toggle">
+                  <input
+                    type="checkbox"
+                    checked={hideAdminMenuForSession}
+                    onChange={(e) => setHideAdminMenuForSession(e.target.checked)}
+                  />
+                  <span className="sidebar-session-toggle-copy">
+                    <strong>Ocultar atalhos admin</strong>
+                    <small>Só nesta sessão do navegador.</small>
+                  </span>
+                </label>
+              )}
               <div className="sidebar-actions">
                 <button className="md-btn outline" onClick={reset}>Reset</button>
                 <button className="md-btn outline" onClick={handleLogout}>Sair</button>
@@ -3488,57 +4223,108 @@ export default function RevalidaQuestoesMVP() {
           </aside>
 
           <main className="content">
+            {isAdmin && (
+              <div className="mobile-admin-toggle">
+                <label className="sidebar-session-toggle">
+                  <input
+                    type="checkbox"
+                    checked={hideAdminMenuForSession}
+                    onChange={(e) => setHideAdminMenuForSession(e.target.checked)}
+                  />
+                  <span className="sidebar-session-toggle-copy">
+                    <strong>Ocultar atalhos admin</strong>
+                    <small>Só nesta sessão do navegador.</small>
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="mobile-nav">
-              {visibleNavItems.map((item) => (
-                <button key={item.key} className={`nav-btn ${mode === item.key ? "active" : ""}`} onClick={() => setMode(item.key)}>
-                  <Icon>{item.icon}</Icon>
-                  <span>{item.label}</span>
-                </button>
-              ))}
+              {menuNavItems.map((item) => {
+                const isCurrent = item.key === "questoes"
+                  ? mode === "questoes" && adminCommentFilterView === "all"
+                  : mode === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="nav-btn"
+                    data-current={isCurrent ? "true" : "false"}
+                    style={{
+                      width: "100%",
+                      backgroundColor: isCurrent ? "var(--nav-active-bg)" : "var(--surface-card)",
+                      color: isCurrent ? "var(--primary)" : "var(--muted-2)",
+                      boxShadow: isCurrent ? "inset 0 0 0 1px rgba(63,81,181,.04)" : "none",
+                    }}
+                    onClick={() => handleNavSelection(item.key)}
+                  >
+                    <span className="nav-btn-icon">
+                      <Icon>{item.icon}</Icon>
+                    </span>
+                    <span className="nav-btn-label">{item.label}</span>
+                  </button>
+                );
+              })}
+              {isAdmin && adminReviewNavItems.length > 0 && (
+                <>
+                  {adminReviewNavItems.map((item) => {
+                    const isCurrent = mode === "questoes" && adminCommentFilterView === item.key;
+                    return (
+                      <button
+                        key={`mobile-${item.key}`}
+                        type="button"
+                        className="nav-btn"
+                        data-current={isCurrent ? "true" : "false"}
+                        style={{
+                          width: "100%",
+                          backgroundColor: isCurrent ? "var(--nav-active-bg)" : "var(--surface-card)",
+                          color: isCurrent ? "var(--primary)" : "var(--muted-2)",
+                          boxShadow: isCurrent ? "inset 0 0 0 1px rgba(63,81,181,.04)" : "none",
+                        }}
+                        onClick={() => openQuestionView(item.key as AdminCommentFilterView)}
+                      >
+                        <span className="nav-btn-icon">
+                          <Icon>{item.icon}</Icon>
+                        </span>
+                        <span className="nav-btn-label">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
             </div>
 
             <header className="topbar">
               <div className="page-title">
                 <h1>{page.label}</h1>
-                <p>
-                  {mode === "dashboard"
-                    ? "Visão geral do seu estudo"
-                    : mode === "questoes"
-                      ? "Resolva, confira e revise"
-                      : mode === "questoes_ia"
-                        ? "Mesmo fluxo, filtrado para comentários gerados por IA"
-                        : mode === "questoes_sem_ia"
-                          ? "Mesmo fluxo, filtrado para comentários não gerados por IA"
-                        : mode === "simulado"
-                          ? "Histórico e dados dos seus simulados"
-                          : mode === "planos"
-                            ? "Configure gateways e planos de pagamento"
-                            : mode === "usuarios"
-                              ? "Lista de usuários do sistema"
-                              : "Cadastro e manutenção do banco"}
-                </p>
+                <p>{pageDescription}</p>
               </div>
-              {simuladoActive ? (
-                <div className="simulado-toolbar">
-                  <span className="simulado-badge">
-                    <Icon>timer</Icon>
-                    Simulado ativo · {formatQuestionCountLabel(simuladoQuestions.length)} · {simuladoElapsedLabel} / {simuladoDurationLabel}
-                  </span>
-                  {mode !== "questoes" && (
-                    <button className="md-btn outline" onClick={() => setMode("questoes")}>Voltar ao simulado</button>
-                  )}
-                  <button className="md-btn outline" onClick={stopSimulado}>Parar simulado</button>
-                </div>
-              ) : mode === "admin" ? (
-                <div className="simulado-toolbar">
-                  <button className="md-btn outline" onClick={() => setMode("usuarios")}>Listar usuários</button>
-                  <button className="md-btn primary" onClick={loadSystemUsers}>Atualizar usuários</button>
-                </div>
-              ) : mode === "usuarios" ? (
-                <button className="md-btn primary" onClick={() => void loadSystemUsers()}>Atualizar usuários</button>
-              ) : mode !== "questoes" && mode !== "questoes_ia" && mode !== "questoes_sem_ia" ? (
-                <button className="md-btn primary" onClick={() => setMode("questoes")}>Continuar treino</button>
-              ) : null}
+              <div className="topbar-actions">
+                <ThemeToggleButton
+                  themeMode={themeMode}
+                  onToggle={() => setThemeMode((prev) => (prev === "dark" ? "light" : "dark"))}
+                />
+                {simuladoActive ? (
+                  <div className="simulado-toolbar">
+                    <span className="simulado-badge">
+                      <Icon>timer</Icon>
+                      Simulado ativo · {formatQuestionCountLabel(simuladoQuestions.length)} · {simuladoElapsedLabel} / {simuladoDurationLabel}
+                    </span>
+                    {mode !== "questoes" && (
+                      <button className="md-btn outline" onClick={() => setMode("questoes")}>Voltar ao simulado</button>
+                    )}
+                    <button className="md-btn outline" onClick={stopSimulado}>Parar simulado</button>
+                  </div>
+                ) : mode === "admin" ? (
+                  <div className="simulado-toolbar">
+                    <button className="md-btn outline" onClick={() => setMode("usuarios")}>Listar usuários</button>
+                    <button className="md-btn primary" onClick={loadSystemUsers}>Atualizar usuários</button>
+                  </div>
+                ) : mode === "usuarios" ? (
+                  <button className="md-btn primary" onClick={() => void loadSystemUsers()}>Atualizar usuários</button>
+                ) : mode !== "questoes" ? (
+                  <button className="md-btn primary" onClick={() => setMode("questoes")}>Continuar treino</button>
+                ) : null}
+              </div>
             </header>
 
             {mode === "dashboard" && (
@@ -3556,15 +4342,28 @@ export default function RevalidaQuestoesMVP() {
                   ))}
                 </div>
 
-                <div className="stat-grid">
-                  <StatCard title="Respondidas" value={respondedLabel} icon="assignment_turned_in" color="indigo" helper="Total resolvido" />
-                  <StatCard title="Acertos" value={correctLabel} icon="check_circle" color="green" helper="Questões corretas" />
-                  <StatCard title="Aproveitamento" value={progressLabel} icon="show_chart" color="blue" helper="Média geral" />
-                  <StatCard title="Banco total" value={questionsLoading ? "..." : formatCount(visibleQuestionBankTotal)} icon="menu_book" color="purple" helper={`Questões cadastradas em ${getStudyCategoryLabel(studyCategory)}`} />
-                  <StatCard title="Revisar" value={wrongQuestions.length} icon="error_outline" color="orange" helper="Erros salvos" />
+                <div className="card dashboard-hero-card">
+                  <div className="card-content dashboard-hero">
+                    <div className="dashboard-hero-copy">
+                      <span className="dashboard-eyebrow">{studyCategory === "estudo_geral" ? "Reforço de base" : "Foco principal"}</span>
+                      <h2>{dashboardHeroTitle}</h2>
+                      <p>{dashboardHeroDescription}</p>
+                      <small className="study-note">{studyCategoryFocusNote}</small>
+                      <div className="dashboard-hero-actions">
+                        <button className="md-btn primary" onClick={() => setMode("questoes")}>Resolver questões</button>
+                        <button className="md-btn outline" onClick={() => setMode("simulado")}>Configurar simulado</button>
+                      </div>
+                    </div>
+
+                    <div className="dashboard-primary-grid">
+                      <StatCard title="Respondidas" value={respondedLabel} icon="assignment_turned_in" color="indigo" helper="Total resolvido" />
+                      <StatCard title="Aproveitamento" value={progressLabel} icon="show_chart" color="blue" helper="Média geral" />
+                      <StatCard title="Banco total" value={questionsLoading ? "..." : formatCount(visibleQuestionBankTotal)} icon="menu_book" color="purple" helper={`Questões em ${getStudyCategoryLabel(studyCategory)}`} />
+                    </div>
+                  </div>
                 </div>
 
-                <div className="dashboard-grid">
+                <div className="dashboard-secondary-grid">
                   <div className="card">
                     <div className="card-content">
                       <div className="section-title">
@@ -3572,20 +4371,39 @@ export default function RevalidaQuestoesMVP() {
                           <h2>Desempenho por área</h2>
                           <p>Veja onde você está forte e onde precisa revisar.</p>
                         </div>
-                        <span className="chip md-chip indigo white-text">{accuracy}% geral</span>
+                        <span className="chip md-chip chip-accent">{accuracy}% geral</span>
                       </div>
                       {performanceByArea.map((item) => <AreaBar key={item.area} item={item} />)}
                     </div>
                   </div>
 
                   <div className="side-summary">
+                    <div className="card">
+                      <div className="card-content">
+                        <div className="section-title" style={{ display: "block" }}>
+                          <h2>Resumo rápido</h2>
+                          <p>Os números que mais ajudam a decidir o próximo passo.</p>
+                        </div>
+                        <div className="mini-grid">
+                          <div className="mini-stat">
+                            <span>Acertos</span>
+                            <b>{correctLabel}</b>
+                          </div>
+                          <div className="mini-stat">
+                            <span>Revisar</span>
+                            <b>{wrongQuestions.length}</b>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="card donut-card">
                       <div className="card-content">
                         <div className="section-title" style={{ display: "block", textAlign: "left" }}>
                           <h2>Progresso</h2>
                           <p>Conclusão do banco atual.</p>
                         </div>
-                        <div className="donut" style={{ background: `conic-gradient(#3f51b5 ${progress * 3.6}deg, #e8eaf6 0deg)` }}>
+                        <div className="donut" style={{ background: `conic-gradient(var(--primary) ${progress * 3.6}deg, var(--nav-active-bg) 0deg)` }}>
                           <div className="donut-inner"><div><b>{progress}%</b><span>completo</span></div></div>
                         </div>
                         <button className="md-btn primary block" onClick={() => setMode("questoes")}>Resolver agora</button>
@@ -3609,35 +4427,9 @@ export default function RevalidaQuestoesMVP() {
               </section>
             )}
 
-            {(mode === "questoes" || mode === "questoes_ia" || mode === "questoes_sem_ia") && (
+            {mode === "questoes" && (
               <section>
-                <div className="area-tabs" style={{ marginBottom: 18 }}>
-                  {QUESTION_PHASE_OPTIONS.map((item) => (
-                    <button
-                      key={item.value}
-                      className={`area-tab ${questionPhase === item.value ? "active" : ""}`}
-                      onClick={() => changeQuestionPhase(item.value)}
-                      disabled={simuladoActive && !isAdminFilteredQuestionMode}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="area-tabs" style={{ marginBottom: 18 }}>
-                  {QUESTION_FORMAT_OPTIONS.map((item) => (
-                    <button
-                      key={item.value}
-                      className={`area-tab ${questionFormatFilter === item.value ? "active" : ""}`}
-                      onClick={() => changeQuestionFormatFilter(item.value)}
-                      disabled={questionPageUsesSimulado}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="area-tabs" style={{ marginBottom: 18 }}>
+                <div className="area-tabs" style={{ marginBottom: 14 }}>
                   {STUDY_CATEGORY_OPTIONS.map((item) => (
                     <button
                       key={item.value}
@@ -3648,6 +4440,92 @@ export default function RevalidaQuestoesMVP() {
                       {item.label}
                     </button>
                   ))}
+                </div>
+
+                <div className="card question-header-card">
+                  <div className="card-content">
+                    <div className="section-title">
+                      <div>
+                        <h2>Questões</h2>
+                        <p>{questionPageHeaderDescription}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="md-btn outline"
+                        onClick={() => setShowQuestionAdvancedFilters((prev) => !prev)}
+                      >
+                        {showQuestionAdvancedFilters ? "Ocultar filtros" : "Filtros avançados"}
+                      </button>
+                    </div>
+
+                    <div className="question-filter-summary">
+                      {questionFilterSummary.map((item) => (
+                        <span key={item} className="question-filter-chip">{item}</span>
+                      ))}
+                    </div>
+                    <small className="study-note" style={{ marginTop: 12 }}>{studyCategoryFocusNote}</small>
+
+                    {showQuestionAdvancedFilters && (
+                      <div className="question-advanced-grid">
+                        <div className="question-advanced-group">
+                          <strong>Fase</strong>
+                          <div className="area-tabs" style={{ marginBottom: 0 }}>
+                            {QUESTION_PHASE_OPTIONS.map((item) => (
+                              <button
+                                key={item.value}
+                                className={`area-tab ${questionPhase === item.value ? "active" : ""}`}
+                                onClick={() => changeQuestionPhase(item.value)}
+                                disabled={simuladoActive && !isAdminFilteredQuestionMode}
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="question-advanced-group">
+                          <strong>Formato</strong>
+                          <div className="area-tabs" style={{ marginBottom: 0 }}>
+                            {QUESTION_FORMAT_OPTIONS.map((item) => (
+                              <button
+                                key={item.value}
+                                className={`area-tab ${questionFormatFilter === item.value ? "active" : ""}`}
+                                onClick={() => changeQuestionFormatFilter(item.value)}
+                                disabled={questionPageUsesSimulado}
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {isAdmin && (
+                          <div className="question-advanced-group">
+                            <strong>Comentários</strong>
+                            <div className="area-tabs" style={{ marginBottom: 0 }}>
+                              {[
+                                { value: "all", label: "Todos" },
+                                { value: "ai", label: "Gerados por IA" },
+                                { value: "not_ai", label: "Sem IA" },
+                              ].map((item) => (
+                                <button
+                                  key={item.value}
+                                  className={`area-tab ${adminCommentFilterView === item.value ? "active" : ""}`}
+                                  onClick={() => {
+                                    setAdminCommentFilterView(item.value as AdminCommentFilterView);
+                                    setAiCommentArea("Todas");
+                                    setAiCommentCurrentIndex(0);
+                                  }}
+                                >
+                                  {item.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="area-tabs">
@@ -3671,18 +4549,18 @@ export default function RevalidaQuestoesMVP() {
                           <div>
                             <div className="loading-block" style={{ marginBottom: 12 }}>
                               <span className="mini-spinner" />
-                              {mode === "questoes_ia"
+                              {adminCommentFilterSource === "ai"
                                 ? "Carregando perguntas com IA..."
-                                : mode === "questoes_sem_ia"
+                                : adminCommentFilterSource === "not_ai"
                                   ? "Carregando perguntas sem IA..."
                                   : "Carregando perguntas..."}
                             </div>
-                            <p style={{ margin: 0, color: "#607d8b" }}>
-                              {mode === "questoes_ia"
+                            <p style={{ margin: 0, color: "var(--muted-2)" }}>
+                              {adminCommentFilterSource === "ai"
                                 ? "Estamos separando o recorte com comentários gerados por IA."
-                                : mode === "questoes_sem_ia"
+                                : adminCommentFilterSource === "not_ai"
                                   ? "Estamos separando o recorte com comentários não gerados por IA."
-                                : "Estamos preparando seu banco de questões."}
+                                  : "Estamos preparando seu banco de questões."}
                             </p>
                           </div>
                         </div>
@@ -3700,27 +4578,48 @@ export default function RevalidaQuestoesMVP() {
                             const answeredCorrectly = selectedAnswer === question.gabarito;
                             const showAiBadge = hasAiGeneratedComment(question);
                             const commentSourceNote = getQuestionCommentSourceNote(question);
-                            const questionCommentLabel = getQuestionCommentLabel(question, mode);
+                            const questionCommentLabel = getQuestionCommentLabel(question, adminCommentFilterSource);
                             const showAnswerFeedback = isAdminFilteredQuestionMode || questionPageRevealAnswer;
                             const showTrainingAnswer = questionPageUsesSimulado && simuladoReviewMode === "treino";
-                            const showResultBox = revealed || showTrainingAnswer;
+                            const showResultBox = revealed || (showTrainingAnswer && revealed);
+                            const showAiRationale = Boolean(aiRationaleByQuestion[question.id]);
+                            const shouldRevealComment = showAnswerFeedback || (showTrainingAnswer && revealed);
+                            const hasGenericOfficialComment = !discursive
+                              && isGenericQuestionComment(question.comentario || question.official_answer || "");
+                            const shouldUseGeneratedCommentFallback = shouldRevealComment && hasGenericOfficialComment;
+                            const displayedCommentSourceNote = shouldUseGeneratedCommentFallback
+                              ? "Comentário complementar gerado por IA."
+                              : commentSourceNote;
+                            const shouldOfferAiRationaleFallback = !discursive
+                              && !answeredCorrectly
+                              && hasGenericOfficialComment;
+                            const wrongAnswerGuidance = shouldOfferAiRationaleFallback
+                              ? buildWrongAnswerGuidance(question, selectedAnswer)
+                              : "";
+                            const displayedQuestionComment = discursive
+                              ? (question.official_answer || question.comentario)
+                              : (shouldRevealComment
+                                ? (shouldUseGeneratedCommentFallback
+                                  ? buildGenericCommentFallback(question)
+                                  : question.comentario)
+                                : "Resposta salva. Responda para ver o gabarito e a explicação.");
 
                             return (
                               <>
                           <div className="question-meta">
-                            <span className="chip md-chip indigo white-text">{question.area}</span>
-                            <span className="chip md-chip indigo lighten-5 indigo-text text-darken-2">{question.tema}</span>
-                            <span className="chip md-chip amber lighten-5 amber-text text-darken-3">{question.dificuldade}</span>
-                            <span className={`chip md-chip ${discursive ? "blue lighten-5 blue-text text-darken-3" : "green lighten-5 green-text text-darken-3"}`}>
+                            <span className="chip md-chip chip-primary">{question.area}</span>
+                            <span className="chip md-chip chip-soft">{question.tema}</span>
+                            <span className="chip md-chip chip-warm">{question.dificuldade}</span>
+                            <span className={`chip md-chip ${discursive ? "chip-info" : "chip-success"}`}>
                               {discursive ? "Discursiva" : "Objetiva"}
                             </span>
                             {showAiBadge && (
-                              <span className="chip md-chip purple lighten-5 purple-text text-darken-3">
+                              <span className="chip md-chip chip-accent">
                                 Gerado por IA
                               </span>
                             )}
                             {questionCommentLabel && (
-                              <span className="chip md-chip purple lighten-5 purple-text text-darken-3">
+                              <span className="chip md-chip chip-accent">
                                 {questionCommentLabel}
                               </span>
                             )}
@@ -3807,21 +4706,54 @@ export default function RevalidaQuestoesMVP() {
                             </div>
                           </div>
 
-                          {showResultBox && (
+                              {showResultBox && (
                             <div className={`result-box ${discursive ? "discursive" : (answeredCorrectly ? "correct" : "wrong")}`}>
                               <h4>
                                 <Icon>{discursive ? "description" : (answeredCorrectly ? "check_circle" : "cancel")}</Icon>
                                 {discursive
                                   ? "Padrão de resposta oficial"
                                   : (showTrainingAnswer
-                                    ? `Gabarito ${question.gabarito} · modo treino`
+                                    ? (revealed ? `Gabarito ${question.gabarito} · modo treino` : "Resposta registrada")
                                     : (showAnswerFeedback ? `${answeredCorrectly ? "Correto" : "Errado"} · Gabarito ${question.gabarito}` : "Resposta registrada"))}
+                                {shouldUseGeneratedCommentFallback && <span className="mini-ia-badge">IA</span>}
                               </h4>
-                              {(showAnswerFeedback || showTrainingAnswer) && commentSourceNote && <div className="comment-source-note">{commentSourceNote}</div>}
+                              {!discursive && revealed && (
+                                <div className="result-answer-summary">
+                                  <span className={`result-answer-chip ${answeredCorrectly ? "green" : "red"}`}>
+                                    Sua resposta · {selectedAnswer || "Sem resposta"}
+                                  </span>
+                                  <span className="result-answer-chip green">
+                                    Gabarito · {question.gabarito}
+                                  </span>
+                                  {shouldOfferAiRationaleFallback && showAiRationale && <span className="mini-ia-badge">IA</span>}
+                                </div>
+                              )}
+                              {!discursive && revealed && !answeredCorrectly && shouldOfferAiRationaleFallback && (
+                                <div className="question-ai-rationale">
+                                  <div className="comment-source-note" style={{ marginBottom: 0 }}>
+                                    Quer entender por que essa alternativa não bate?
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="md-btn outline"
+                                    onClick={() => toggleAiRationale(question.id)}
+                                  >
+                                    {showAiRationale ? "Ocultar explicação" : "Ver explicação com IA"}
+                                  </button>
+                                  {showAiRationale && (
+                                    <div className="ai-rationale-box">
+                                      <div className="ai-rationale-head">
+                                        <span className="mini-ia-badge">IA</span>
+                                        <strong>Explicação assistida</strong>
+                                      </div>
+                                      <p>{wrongAnswerGuidance}</p>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {shouldRevealComment && displayedCommentSourceNote && <div className="comment-source-note">{displayedCommentSourceNote}</div>}
                               <p>
-                                {discursive
-                                  ? (question.official_answer || question.comentario)
-                                  : ((showAnswerFeedback || showTrainingAnswer) ? question.comentario : "Resposta salva. O gabarito será exibido ao encerrar o simulado.")}
+                                {displayedQuestionComment}
                               </p>
                             </div>
                           )}
@@ -3829,7 +4761,27 @@ export default function RevalidaQuestoesMVP() {
                             );
                           })()}
                         </>
-                      ) : <p>Nenhuma questão encontrada.</p>}
+                      ) : (
+                        <div style={{ minHeight: 360, display: "grid", placeItems: "center", textAlign: "center" }}>
+                          <div style={{ maxWidth: 520 }}>
+                            <h3 style={{ margin: "0 0 10px", color: "var(--text-strong)" }}>
+                              Nenhuma questão apareceu com esse recorte.
+                            </h3>
+                            <p style={{ margin: "0 0 18px", color: "var(--muted-2)", lineHeight: 1.6 }}>
+                              O banco continua carregado, mas a combinação atual de área, formato, fase ou comentários
+                              não encontrou resultados. Vamos te trazer de volta para um recorte válido.
+                            </p>
+                            <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: 10 }}>
+                              <button className="md-btn outline" onClick={resetQuestionPageFilters}>
+                                Limpar filtros da tela
+                              </button>
+                              <button className="md-btn primary" onClick={restoreDefaultQuestionBank}>
+                                Voltar ao banco principal
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                       </div>
                     </div>
 
@@ -3862,7 +4814,7 @@ export default function RevalidaQuestoesMVP() {
                           />
                         </div>
                         {!questionPageUsesSimulado && (
-                          <p style={{ margin: "14px 0 0", color: "#78909c", fontSize: 13 }}>
+                          <p style={{ margin: "14px 0 0", color: "var(--muted)", fontSize: 13 }}>
                             Aproveitamento nas respondidas: {questionPageAccuracy}% · Banco filtrado: {formatQuestionCountLabel(questionPageVisibleTotal)}
                           </p>
                         )}
@@ -3871,15 +4823,15 @@ export default function RevalidaQuestoesMVP() {
 
                     <div className="card">
                       <div className="card-content">
-                        <div className="section-title" style={{ display: "block" }}>
-                          <h2>Revisar</h2>
-                          <p>
-                            {mode === "questoes_ia"
-                              ? "Erros recentes dentro do recorte IA."
-                              : mode === "questoes_sem_ia"
+                          <div className="section-title" style={{ display: "block" }}>
+                            <h2>Revisar</h2>
+                            <p>
+                              {adminCommentFilterSource === "ai"
+                                ? "Erros recentes dentro do recorte IA."
+                                : adminCommentFilterSource === "not_ai"
                                 ? "Erros recentes dentro do recorte sem IA."
                                 : "Erros recentes."}
-                          </p>
+                            </p>
                         </div>
                         <RecentErrorsCarousel
                           items={questionPageWrongQuestions}
@@ -3901,100 +4853,127 @@ export default function RevalidaQuestoesMVP() {
                           <p>
                             {simuladoActive
                               ? "A configuração fica travada até você encerrar o simulado atual."
-                              : "Escolha quantas questões quer resolver dentro do limite disponível, em quais categorias, e por quanto tempo."}
+                              : "Monte um simulado com cara de prova, mantendo o Revalida como trilha principal e o apoio geral como reforço opcional."}
                           </p>
                         </div>
+                        <small className="study-note" style={{ marginBottom: 12 }}>{studyCategoryFocusNote}</small>
 
-                        <div className="simulado-config-field" style={{ marginTop: 8 }}>
-                          <span>Categorias do simulado</span>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                            {STUDY_CATEGORY_OPTIONS.map((item) => {
-                              const selected = simuladoCategories.includes(item.value);
-                              return (
-                                <button
-                                  key={item.value}
-                                  type="button"
-                                  className={`simulado-config-pill ${selected ? "active" : ""}`}
-                                  onClick={() => toggleSimuladoCategory(item.value)}
-                                  disabled={simuladoActive}
-                                >
-                                  <Icon>{selected ? "check_circle" : "radio_button_unchecked"}</Icon>
-                                  {item.label}
-                                </button>
-                              );
-                            })}
+                        <div className="simulado-step-grid">
+                          <div className="simulado-step-card">
+                            <div className="simulado-step-head">
+                              <span className="simulado-step-number">1</span>
+                              <div>
+                                <strong>Categorias</strong>
+                                <p>Escolha de onde as questões devem sair.</p>
+                              </div>
+                            </div>
+                            <div className="simulado-config-field">
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                                {STUDY_CATEGORY_OPTIONS.map((item) => {
+                                  const selected = simuladoCategories.includes(item.value);
+                                  return (
+                                    <button
+                                      key={item.value}
+                                      type="button"
+                                      className={`simulado-config-pill ${selected ? "active" : ""}`}
+                                      onClick={() => toggleSimuladoCategory(item.value)}
+                                      disabled={simuladoActive}
+                                    >
+                                      <Icon>{selected ? "check_circle" : "radio_button_unchecked"}</Icon>
+                                      {item.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <small>Você pode combinar Revalida com apoio geral no mesmo simulado.</small>
+                            </div>
+
+                            <div className="simulado-config-summary" style={{ marginTop: 12 }}>
+                              {simuladoCategories.map((category) => {
+                                const usage = monthlyUsage?.categories?.[category];
+                                return usage ? (
+                                  <div key={category} className="simulado-config-pill active" style={{ whiteSpace: "normal", lineHeight: 1.35 }}>
+                                    <Icon>folder</Icon>
+                                    {getStudyCategoryLabel(category)} · {formatCount(usage.used)}/{formatCount(usage.limit)} · Restam {formatCount(usage.remaining)}
+                                  </div>
+                                ) : (
+                                  <div key={category} className="simulado-config-pill" style={{ whiteSpace: "normal", lineHeight: 1.35 }}>
+                                    <Icon>folder</Icon>
+                                    {getStudyCategoryLabel(category)}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                          <small>Você pode combinar Revalida e estudo geral no mesmo simulado.</small>
-                        </div>
 
-                        <div className="simulado-config-summary" style={{ marginTop: 12 }}>
-                          {simuladoCategories.map((category) => {
-                            const usage = monthlyUsage?.categories?.[category];
-                            return usage ? (
-                              <div key={category} className="simulado-config-pill active" style={{ whiteSpace: "normal", lineHeight: 1.35 }}>
-                                <Icon>folder</Icon>
-                                {getStudyCategoryLabel(category)} · {formatCount(usage.used)}/{formatCount(usage.limit)} · Restam {formatCount(usage.remaining)}
+                          <div className="simulado-step-card">
+                            <div className="simulado-step-head">
+                              <span className="simulado-step-number">2</span>
+                              <div>
+                                <strong>Modo</strong>
+                                <p>Decida se quer treino com feedback ou prova seca.</p>
                               </div>
-                            ) : (
-                              <div key={category} className="simulado-config-pill" style={{ whiteSpace: "normal", lineHeight: 1.35 }}>
-                                <Icon>folder</Icon>
-                                {getStudyCategoryLabel(category)}
+                            </div>
+                            <div className="simulado-config-field">
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                                {SIMULADO_REVIEW_OPTIONS.map((item) => {
+                                  const selected = simuladoReviewMode === item.value;
+                                  return (
+                                    <button
+                                      key={item.value}
+                                      type="button"
+                                      className={`simulado-config-pill ${selected ? "active" : ""}`}
+                                      onClick={() => setSimuladoReviewMode(item.value)}
+                                      disabled={simuladoActive}
+                                      title={item.description}
+                                    >
+                                      <Icon>{selected ? "check_circle" : "radio_button_unchecked"}</Icon>
+                                      {item.label}
+                                    </button>
+                                  );
+                                })}
                               </div>
-                            );
-                          })}
+                              <small>
+                                {simuladoReviewMode === "treino"
+                                  ? "O gabarito e a explicação aparecem logo após responder."
+                                  : "O gabarito fica oculto até você encerrar o simulado."}
+                              </small>
+                            </div>
+                          </div>
                         </div>
 
                         {simuladoQuestionPoolError && (
-                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "#ffebee", color: "#b71c1c", fontSize: 13, fontWeight: 700 }}>
+                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "var(--danger-bg)", color: "var(--danger-text)", fontSize: 13, fontWeight: 700 }}>
                             {simuladoQuestionPoolError}
                           </div>
                         )}
 
                         {simuladoQuestionPoolLoading && (
-                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "#fff8e1", color: "#8d6e63", fontSize: 13, fontWeight: 700 }}>
+                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "var(--warning-bg)", color: "var(--warning-text)", fontSize: 13, fontWeight: 700 }}>
                             Carregando questões das categorias selecionadas...
                           </div>
                         )}
 
                         {monthlyUsage?.categories?.[studyCategory] && (
-                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "#f8fafc", border: "1px solid var(--border)", color: "#455a64", fontSize: 13, fontWeight: 700 }}>
+                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "var(--note-bg)", border: "1px solid var(--note-border)", color: "var(--note-text)", fontSize: 13, fontWeight: 700 }}>
                             Cota do mês da aba atual: {formatCount(monthlyUsage.categories[studyCategory]!.used)} / {formatCount(monthlyUsage.categories[studyCategory]!.limit)} · Restam {formatCount(monthlyUsage.categories[studyCategory]!.remaining)}
                           </div>
                         )}
                         {monthlyUsageError && (
-                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "#ffebee", color: "#b71c1c", fontSize: 13, fontWeight: 700 }}>
+                          <div style={{ margin: "10px 0 0", padding: 12, borderRadius: 14, background: "var(--danger-bg)", color: "var(--danger-text)", fontSize: 13, fontWeight: 700 }}>
                             {monthlyUsageError}
                           </div>
                         )}
 
-                        <div className="simulado-config-grid">
-                          <div className="simulado-config-field span-2">
-                            <span>Modo do simulado</span>
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                              {SIMULADO_REVIEW_OPTIONS.map((item) => {
-                                const selected = simuladoReviewMode === item.value;
-                                return (
-                                  <button
-                                    key={item.value}
-                                    type="button"
-                                    className={`simulado-config-pill ${selected ? "active" : ""}`}
-                                    onClick={() => setSimuladoReviewMode(item.value)}
-                                    disabled={simuladoActive}
-                                    title={item.description}
-                                  >
-                                    <Icon>{selected ? "check_circle" : "radio_button_unchecked"}</Icon>
-                                    {item.label}
-                                  </button>
-                                );
-                              })}
+                        <div className="simulado-step-card" style={{ marginTop: 16 }}>
+                          <div className="simulado-step-head">
+                            <span className="simulado-step-number">3</span>
+                            <div>
+                              <strong>Volume e tempo</strong>
+                              <p>Defina quantas questões quer resolver e por quanto tempo.</p>
                             </div>
-                            <small>
-                              {simuladoReviewMode === "treino"
-                                ? "O gabarito e a explicação aparecem logo após responder."
-                                : "O gabarito fica oculto até você encerrar o simulado."}
-                            </small>
                           </div>
-
+                          <div className="simulado-config-grid">
                           <label className="simulado-config-field">
                             <span>Quantidade de questões</span>
                             <input
@@ -4013,22 +4992,23 @@ export default function RevalidaQuestoesMVP() {
                                     ? `Máximo nas categorias selecionadas: ${formatQuestionCountLabel(simuladoEligibleQuestions.length)}.`
                                     : "Nenhuma questão disponível no momento."}
                               </small>
-                      </label>
+                          </label>
 
-                      <label className="simulado-config-field">
-                        <span>Tempo</span>
-                        <input
-                          type="number"
-                          min={MIN_SIMULADO_DURATION_MINUTES}
-                          max={MAX_SIMULADO_DURATION_MINUTES}
-                          step={1}
-                          value={simuladoDurationMinutesValue}
-                          onChange={(event) => changeSimuladoDurationMinutes(event.target.value)}
-                          disabled={simuladoActive}
-                        />
-                        <small>Padrão: {formatMinuteCountLabel(DEFAULT_SIMULADO_DURATION_MINUTES)}.</small>
-                      </label>
-                    </div>
+                          <label className="simulado-config-field">
+                            <span>Tempo</span>
+                            <input
+                              type="number"
+                              min={MIN_SIMULADO_DURATION_MINUTES}
+                              max={MAX_SIMULADO_DURATION_MINUTES}
+                              step={1}
+                              value={simuladoDurationMinutesValue}
+                              onChange={(event) => changeSimuladoDurationMinutes(event.target.value)}
+                              disabled={simuladoActive}
+                            />
+                            <small>Padrão: {formatMinuteCountLabel(DEFAULT_SIMULADO_DURATION_MINUTES)}.</small>
+                          </label>
+                          </div>
+                        </div>
 
                     <div className="simulado-config-summary">
                       <div className="simulado-config-pill">
@@ -4061,6 +5041,15 @@ export default function RevalidaQuestoesMVP() {
                         <button className="md-btn primary" onClick={startSimulado} disabled={!simuladoCanStart}>
                           Começar simulado
                         </button>
+                      )}
+                    </div>
+
+                    <div className={`simulado-limit-note ${simuladoLimitReached ? "warning" : ""}`}>
+                      <div>{simuladoUsageSummary}</div>
+                      {simuladoLimitReached && (
+                        <div style={{ marginTop: 4 }}>
+                          Você atingiu a cota do mês para começar novos simulados neste plano.
+                        </div>
                       )}
                     </div>
                   </div>
@@ -4104,13 +5093,13 @@ export default function RevalidaQuestoesMVP() {
                         </div>
                       )}
                       {simulationHistoryError && !simulationHistory.length && (
-                        <p style={{ color: "#ef6c00" }}>{simulationHistoryError}</p>
+                        <p style={{ color: "var(--warning-text)" }}>{simulationHistoryError}</p>
                       )}
 
                       {!simulationHistoryLoading && !simulationHistory.length && (
-                        <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "#fafbff" }}>
+                        <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "var(--surface-2)" }}>
                           <h3 style={{ margin: "0 0 8px", fontSize: 18, fontWeight: 900 }}>Nenhum simulado salvo ainda</h3>
-                          <p style={{ margin: 0, color: "#607d8b", lineHeight: 1.6 }}>
+                          <p style={{ margin: 0, color: "var(--muted-2)", lineHeight: 1.6 }}>
                             Comece um simulado para registrar duração, acertos e aproveitamento.
                           </p>
                         </div>
@@ -4134,7 +5123,7 @@ export default function RevalidaQuestoesMVP() {
                               <span className={`status-pill ${simulationStatusClass(simulation.status)}`}>
                                 {simulationStatusLabel(simulation.status)}
                               </span>
-                              <strong style={{ fontSize: 28, fontWeight: 900, letterSpacing: "-0.05em", color: "#1f2937" }}>
+                              <strong style={{ fontSize: 28, fontWeight: 900, letterSpacing: "-0.05em", color: "var(--text-strong)" }}>
                                 {simulation.accuracy}%
                               </strong>
                             </div>
@@ -4194,7 +5183,7 @@ export default function RevalidaQuestoesMVP() {
                                 Voltar ao simulado
                               </button>
                             ) : (
-                              <button className="md-btn primary block" onClick={startSimulado}>
+                              <button className="md-btn primary block" onClick={startSimulado} disabled={!simuladoCanStart}>
                                 Começar novo simulado
                               </button>
                             )}
@@ -4205,7 +5194,7 @@ export default function RevalidaQuestoesMVP() {
                               Voltar ao simulado
                             </button>
                           ) : (
-                            <button className="md-btn primary block" onClick={startSimulado}>
+                            <button className="md-btn primary block" onClick={startSimulado} disabled={!simuladoCanStart}>
                               Começar simulado
                             </button>
                           )
@@ -4226,7 +5215,7 @@ export default function RevalidaQuestoesMVP() {
                         <span className="answer-letter">{index + 1}</span>
                         <div><b>{r.nome}</b><br /><span>{r.acertos}/{r.questoes} acertos</span></div>
                       </div>
-                      <span className="chip md-chip indigo white-text">{r.aproveitamento}%</span>
+                      <span className="chip md-chip chip-accent">{r.aproveitamento}%</span>
                     </div>
                   ))}
                 </div></div>
@@ -4284,15 +5273,15 @@ export default function RevalidaQuestoesMVP() {
                         </div>
                       )}
                       {systemUsersError && !systemUsers.length && (
-                        <p style={{ color: "#ef6c00" }}>{systemUsersError}</p>
+                        <p style={{ color: "var(--warning-text)" }}>{systemUsersError}</p>
                       )}
 
                       {!systemUsersLoading && !filteredSystemUsers.length && (
-                        <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "#fafbff" }}>
+                        <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "var(--surface-2)" }}>
                           <h3 style={{ margin: "0 0 8px", fontSize: 18, fontWeight: 900 }}>
                             Nenhum usuário encontrado
                           </h3>
-                          <p style={{ margin: 0, color: "#607d8b", lineHeight: 1.6 }}>
+                          <p style={{ margin: 0, color: "var(--muted-2)", lineHeight: 1.6 }}>
                             Tente limpar o filtro ou recarregar a lista.
                           </p>
                         </div>
@@ -4405,11 +5394,11 @@ export default function RevalidaQuestoesMVP() {
                             </button>
                           </div>
                         ) : (
-                          <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "#fafbff" }}>
+                          <div style={{ padding: 18, borderRadius: 18, border: "1px dashed var(--border)", background: "var(--surface-2)" }}>
                             <h3 style={{ margin: "0 0 8px", fontSize: 18, fontWeight: 900 }}>
                               Nenhum usuário selecionado
                             </h3>
-                            <p style={{ margin: 0, color: "#607d8b", lineHeight: 1.6 }}>
+                            <p style={{ margin: 0, color: "var(--muted-2)", lineHeight: 1.6 }}>
                               Recarregue a lista para escolher uma conta.
                             </p>
                           </div>
@@ -4460,24 +5449,24 @@ export default function RevalidaQuestoesMVP() {
                     <div className="section-title">
                       <div>
                         <h2>Planos e gateways</h2>
-                        <p>Interface mock para escolher plano e conectar futuros gateways de pagamento.</p>
+                        <p>Primeiro escolha o plano. Depois siga para o checkout do gateway.</p>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gap: 18, gridTemplateColumns: "1.4fr 0.85fr", alignItems: "start" }}>
+                <div className="plan-flow-layout">
                   <section className="simple-grid" style={{ gridTemplateColumns: "repeat(1, minmax(0, 1fr))" }}>
                     <div style={{ display: "grid", gap: 14 }}>
                       <div>
-                        <h3 style={{ margin: 0, fontWeight: 900 }}>Revalida</h3>
-                        <p style={{ margin: "6px 0 0", color: "#607d8b" }}>Planos focados no banco e simulados do Revalida.</p>
+                        <h3 style={{ margin: 0, fontWeight: 900 }}>1. Escolha seu plano Revalida</h3>
+                        <p style={{ margin: "6px 0 0", color: "var(--muted-2)" }}>Planos focados no banco e simulados do Revalida.</p>
                       </div>
                       {billingPlansByCategory.revalida.map((plan) => (
                         <div key={plan.code} className={`card plan-card ${selectedPlanCode === plan.code ? "featured" : ""}`}>
                           <div className="card-content">
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-                              <h2 style={{ fontWeight: 900, margin: 0 }}>{plan.name}</h2>
+                              <h2 style={{ fontWeight: 900, margin: 0 }}>{getPlanDisplayName(plan)}</h2>
                               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                                 {plan.is_current && <span className="status-pill blue">Atual</span>}
                                 {selectedPlanCode === plan.code && <span className="status-pill green">Selecionado</span>}
@@ -4485,11 +5474,14 @@ export default function RevalidaQuestoesMVP() {
                             </div>
                             <h3 style={{ fontWeight: 900, margin: "16px 0 10px" }}>
                               {formatMoneyFromCents(plan.price_cents)}
-                              <small style={{ fontSize: 15, color: "#90a4ae" }}>/mês</small>
+                              <small style={{ fontSize: 15, color: "var(--muted-3)" }}>/mês</small>
                             </h3>
-                            <p style={{ color: "#78909c", minHeight: 52 }}>{plan.description}</p>
-                            <p style={{ marginTop: -2, color: "#607d8b", fontSize: 13, fontWeight: 700 }}>
+                            <p style={{ color: "var(--muted)", minHeight: 52 }}>{plan.description}</p>
+                            <p style={{ marginTop: -2, color: "var(--muted-2)", fontSize: 13, fontWeight: 700 }}>
                               Limite mensal: {formatCount(plan.monthly_question_limit)} questões
+                            </p>
+                            <p style={{ margin: "4px 0 0", color: "var(--muted-2)", fontSize: 13, fontWeight: 700 }}>
+                              Simulados: {formatSimulationLimitLabel(plan.monthly_simulation_limit)}
                             </p>
                             <button
                               className={`md-btn ${selectedPlanCode === plan.code ? "primary" : "outline"} block`}
@@ -4502,14 +5494,14 @@ export default function RevalidaQuestoesMVP() {
                       ))}
 
                       <div style={{ marginTop: 8 }}>
-                        <h3 style={{ margin: 0, fontWeight: 900 }}>Estudo geral</h3>
-                        <p style={{ margin: "6px 0 0", color: "#607d8b" }}>Planos focados no banco de estudo geral.</p>
+                        <h3 style={{ margin: 0, fontWeight: 900 }}>Complemento opcional</h3>
+                        <p style={{ margin: "6px 0 0", color: "var(--muted-2)" }}>Use apoio geral para reforçar base e repertório sem trocar o foco do Revalida.</p>
                       </div>
                       {billingPlansByCategory.geral.map((plan) => (
                         <div key={plan.code} className={`card plan-card ${selectedPlanCode === plan.code ? "featured" : ""}`}>
                           <div className="card-content">
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-                              <h2 style={{ fontWeight: 900, margin: 0 }}>{plan.name}</h2>
+                              <h2 style={{ fontWeight: 900, margin: 0 }}>{getPlanDisplayName(plan)}</h2>
                               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                                 {plan.is_current && <span className="status-pill blue">Atual</span>}
                                 {selectedPlanCode === plan.code && <span className="status-pill green">Selecionado</span>}
@@ -4517,11 +5509,14 @@ export default function RevalidaQuestoesMVP() {
                             </div>
                             <h3 style={{ fontWeight: 900, margin: "16px 0 10px" }}>
                               {formatMoneyFromCents(plan.price_cents)}
-                              <small style={{ fontSize: 15, color: "#90a4ae" }}>/mês</small>
+                              <small style={{ fontSize: 15, color: "var(--muted-3)" }}>/mês</small>
                             </h3>
-                            <p style={{ color: "#78909c", minHeight: 52 }}>{plan.description}</p>
-                            <p style={{ marginTop: -2, color: "#607d8b", fontSize: 13, fontWeight: 700 }}>
+                            <p style={{ color: "var(--muted)", minHeight: 52 }}>{plan.description}</p>
+                            <p style={{ marginTop: -2, color: "var(--muted-2)", fontSize: 13, fontWeight: 700 }}>
                               Limite mensal: {formatCount(plan.monthly_question_limit)} questões
+                            </p>
+                            <p style={{ margin: "4px 0 0", color: "var(--muted-2)", fontSize: 13, fontWeight: 700 }}>
+                              Simulados: {formatSimulationLimitLabel(plan.monthly_simulation_limit)}
                             </p>
                             <button
                               className={`md-btn ${selectedPlanCode === plan.code ? "primary" : "outline"} block`}
@@ -4535,13 +5530,20 @@ export default function RevalidaQuestoesMVP() {
                     </div>
                   </section>
 
-                  <div className="card">
+                  <div className="card plan-checkout-panel">
                     <div className="card-content" style={{ display: "grid", gap: 16 }}>
                       <div>
-                        <h3>Gateway de pagamento</h3>
-                        <p style={{ margin: 0, color: "#607d8b" }}>
-                          Escolha um provedor para a integração futura do checkout.
+                        <h3>2. Checkout</h3>
+                        <p style={{ margin: 0, color: "var(--muted-2)" }}>
+                          Com o plano escolhido, selecione o provedor e siga para o checkout mock.
                         </p>
+                      </div>
+
+                      <div className="simulado-detail-card">
+                        <span>Plano selecionado</span>
+                        <b>{getPlanDisplayName(selectedPlan)}</b>
+                        <p>{formatMoneyFromCents(selectedPlan.price_cents)}/mês · {formatCount(selectedPlan.monthly_question_limit)} questões por mês</p>
+                        <p style={{ marginTop: 4 }}>Simulados: {formatSimulationLimitLabel(selectedPlan.monthly_simulation_limit)}</p>
                       </div>
 
                       <div style={{ display: "grid", gap: 12 }}>
@@ -4554,7 +5556,7 @@ export default function RevalidaQuestoesMVP() {
                           >
                             <div style={{ display: "grid", gap: 4, textAlign: "left" }}>
                               <strong>{gateway.label}</strong>
-                              <small style={{ color: "#607d8b", fontWeight: 400 }}>{gateway.description}</small>
+                              <small style={{ color: "var(--muted-2)", fontWeight: 400 }}>{gateway.description}</small>
                             </div>
                           </button>
                         ))}
@@ -4563,36 +5565,39 @@ export default function RevalidaQuestoesMVP() {
                       {(billingLoading || billingError || billingMessage) && (
                         <div style={{ display: "grid", gap: 10 }}>
                           {billingLoading && (
-                            <div style={{ padding: 12, borderRadius: 14, background: "#fffde7", color: "#795548" }}>
+                            <div style={{ padding: 12, borderRadius: 14, background: "var(--warning-bg)", color: "var(--warning-text)" }}>
                               Carregando planos...
                             </div>
                           )}
                           {billingError && (
-                            <div style={{ padding: 12, borderRadius: 14, background: "#ffebee", color: "#b71c1c" }}>
+                            <div style={{ padding: 12, borderRadius: 14, background: "var(--danger-bg)", color: "var(--danger-text)" }}>
                               {billingError}
                             </div>
                           )}
                           {billingMessage && (
-                            <div style={{ padding: 12, borderRadius: 14, background: "#e8f5e9", color: "#1b5e20" }}>
+                            <div style={{ padding: 12, borderRadius: 14, background: "var(--success-bg)", color: "var(--success-text)" }}>
                               {billingMessage}
                             </div>
                           )}
                         </div>
                       )}
 
-                      <div style={{ display: "grid", gap: 12 }}>
-                        <label className="field-label">Chave de API do gateway</label>
-                        <input
-                          className="md-input"
-                          type="text"
-                          placeholder="pk_test_xxx"
-                          value={gatewayApiKey}
-                          onChange={(e) => setGatewayApiKey(e.target.value)}
-                        />
-                        <small style={{ color: "#607d8b" }}>
-                          Esse campo é um placeholder para futura integração. Não é usado ainda.
-                        </small>
-                      </div>
+                      <details className="technical-note">
+                        <summary>Configuração técnica do gateway</summary>
+                        <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
+                          <label className="field-label">Chave de API do gateway</label>
+                          <input
+                            className="md-input"
+                            type="text"
+                            placeholder="pk_test_xxx"
+                            value={gatewayApiKey}
+                            onChange={(e) => setGatewayApiKey(e.target.value)}
+                          />
+                          <small style={{ color: "var(--muted-2)" }}>
+                            Esse campo é um placeholder para futura integração. Não é usado ainda.
+                          </small>
+                        </div>
+                      </details>
 
                       <button
                         className="md-btn outline block"
@@ -4607,11 +5612,11 @@ export default function RevalidaQuestoesMVP() {
 
                       <div style={{ display: "grid", gap: 12 }}>
                         {activePaymentSession && (
-                          <div style={{ display: "grid", gap: 10, padding: 12, borderRadius: 16, border: "1px solid var(--border)", background: "#fafbff" }}>
+                          <div style={{ display: "grid", gap: 10, padding: 12, borderRadius: 16, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                             <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                               <div>
                                 <strong>Checkout mock</strong>
-                                <div style={{ color: "#607d8b", fontSize: 13 }}>
+                                <div style={{ color: "var(--muted-2)", fontSize: 13 }}>
                                   Status: {activePaymentSession.status} · Ref: {activePaymentSession.reference}
                                 </div>
                               </div>
@@ -4635,7 +5640,7 @@ export default function RevalidaQuestoesMVP() {
                               </div>
                             </div>
                             {activePaymentSession.mock_qr_code && (
-                              <small style={{ color: "#607d8b" }}>
+                              <small style={{ color: "var(--muted-2)" }}>
                               QR mock: {activePaymentSession.mock_qr_code}
                             </small>
                           )}
@@ -4670,13 +5675,16 @@ export default function RevalidaQuestoesMVP() {
                             </div>
 
                             <div style={{ marginTop: 12, display: "grid", gap: 14 }}>
-                              <div style={{ display: "grid", gap: 8, background: "#f8fafc", border: "1px solid var(--border)", padding: 12, borderRadius: 12 }}>
+                              <div style={{ display: "grid", gap: 8, background: "var(--surface-2)", border: "1px solid var(--border)", padding: 12, borderRadius: 12 }}>
                                 <strong>Pedido</strong>
-                                <span style={{ color: "#607d8b" }}>
-                                  Plano: {selectedPlan.name} · {formatMoneyFromCents(selectedPlan.price_cents)}/mês
+                                <span style={{ color: "var(--muted-2)" }}>
+                                  Plano: {getPlanDisplayName(selectedPlan)} · {formatMoneyFromCents(selectedPlan.price_cents)}/mês
                                 </span>
-                                <span style={{ color: "#607d8b", fontSize: 13 }}>
+                                <span style={{ color: "var(--muted-2)", fontSize: 13 }}>
                                   Limite mensal: {formatCount(selectedPlan.monthly_question_limit)} questões
+                                </span>
+                                <span style={{ color: "var(--muted-2)", fontSize: 13 }}>
+                                  Simulados: {formatSimulationLimitLabel(selectedPlan.monthly_simulation_limit)}
                                 </span>
                               </div>
 
@@ -4820,7 +5828,14 @@ export default function RevalidaQuestoesMVP() {
                                   Fechar checkout
                                 </button>
                                 {cardFormMessage && (
-                                  <small style={{ color: cardFormMessage.includes("preencha") || cardFormMessage.includes("inválid") ? "#b71c1c" : "#1b5e20" }}>
+                                  <small
+                                    style={{
+                                      color:
+                                        cardFormMessage.includes("preencha") || cardFormMessage.includes("inválid")
+                                          ? "var(--danger-text)"
+                                          : "var(--success-text)",
+                                    }}
+                                  >
                                     {cardFormMessage}
                                   </small>
                                 )}
@@ -4835,13 +5850,15 @@ export default function RevalidaQuestoesMVP() {
 
                 <div className="card">
                   <div className="card-content">
-                    <h3>Como integrar gateways</h3>
-                    <ul style={{ margin: 0, paddingLeft: 20, color: "#607d8b" }}>
-                      <li>Adicionar credenciais seguras no backend.</li>
-                      <li>Gerar sessão de checkout no servidor.</li>
-                      <li>Redirecionar usuário para o gateway selecionado.</li>
-                      <li>Confirmar pagamento e atualizar plano no usuário.</li>
-                    </ul>
+                    <details className="technical-note" open={false}>
+                      <summary>Notas técnicas de integração</summary>
+                      <ul style={{ margin: "12px 0 0", paddingLeft: 20, color: "var(--muted-2)" }}>
+                        <li>Adicionar credenciais seguras no backend.</li>
+                        <li>Gerar sessão de checkout no servidor.</li>
+                        <li>Redirecionar usuário para o gateway selecionado.</li>
+                        <li>Confirmar pagamento e atualizar plano no usuário.</li>
+                      </ul>
+                    </details>
                   </div>
                 </div>
               </section>

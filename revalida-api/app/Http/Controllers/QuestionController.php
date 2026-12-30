@@ -230,6 +230,7 @@ class QuestionController extends Controller
     private function normalizeStudyCategory(string $value): string
     {
         $normalized = strtolower(trim($value));
+        $normalized = str_replace([' ', '-'], '_', $normalized);
 
         return match ($normalized) {
             'all' => 'all',

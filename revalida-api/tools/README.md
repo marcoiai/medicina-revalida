@@ -19,10 +19,18 @@ php artisan revalida:review --run=<run_id>
 php artisan revalida:import --run=<run_id>
 ```
 
+Observações sobre a geração autoral:
+
+- o gerador agora tenta usar o banco interno de questões Revalida como grounding quando houver material compatível na área
+- temas com pouca ou nenhuma cobertura no banco são explicitamente marcados para a IA preencher com questão nova
+- o lote padrão ficou menor para favorecer qualidade e contexto por prompt; ajuste com `--batch-size=` se quiser
+- você pode limitar quantas referências internas entram em cada prompt com `--reference-examples=`
+
 Se quiser gerar com OpenAI no mesmo passo:
 
 ```bash
 QUESTION_AI_PROVIDER=openai php artisan revalida:generate --amount=200 --area=clinica --with-ai
+php artisan revalida:generate --amount=200 --area=clinica --with-ai --ai-provider=openai
 ```
 
 Fluxo completo:

@@ -32,10 +32,12 @@ class AuthController extends Controller
                 'revalida' => [
                     'code' => 'free',
                     'activated_at' => now()->toIso8601String(),
+                    'monthly_simulation_limit' => null,
                 ],
                 'estudo_geral' => [
                     'code' => 'free_geral',
                     'activated_at' => now()->toIso8601String(),
+                    'monthly_simulation_limit' => null,
                 ],
             ],
             'current_plan_code' => 'free',
@@ -239,10 +241,12 @@ class AuthController extends Controller
                     'revalida' => [
                         'code' => 'free',
                         'activated_at' => now()->toIso8601String(),
+                        'monthly_simulation_limit' => null,
                     ],
                     'estudo_geral' => [
                         'code' => 'free_geral',
                         'activated_at' => now()->toIso8601String(),
+                        'monthly_simulation_limit' => null,
                     ],
                 ],
                 'current_plan_code' => 'free',

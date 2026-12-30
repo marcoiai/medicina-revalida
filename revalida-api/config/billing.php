@@ -10,6 +10,7 @@ return [
             'category' => 'revalida',
             'price_cents' => 0,
             'monthly_question_limit' => 1000,
+            'monthly_simulation_limit' => null,
             'description' => 'Para testar a plataforma.',
         ],
         [
@@ -18,6 +19,7 @@ return [
             'category' => 'revalida',
             'price_cents' => 2900,
             'monthly_question_limit' => 5000,
+            'monthly_simulation_limit' => 40,
             'description' => 'Banco completo e ritmo forte de estudo.',
         ],
         [
@@ -26,6 +28,7 @@ return [
             'category' => 'revalida',
             'price_cents' => 9900,
             'monthly_question_limit' => 10000,
+            'monthly_simulation_limit' => 120,
             'description' => 'Pro + acompanhamento individual.',
         ],
         [
@@ -34,6 +37,7 @@ return [
             'category' => 'estudo_geral',
             'price_cents' => 0,
             'monthly_question_limit' => 1000,
+            'monthly_simulation_limit' => null,
             'description' => 'Para testar a plataforma (conteúdo geral).',
         ],
         [
@@ -42,6 +46,7 @@ return [
             'category' => 'estudo_geral',
             'price_cents' => 2900,
             'monthly_question_limit' => 5000,
+            'monthly_simulation_limit' => 40,
             'description' => 'Banco completo para estudo geral.',
         ],
         [
@@ -50,6 +55,7 @@ return [
             'category' => 'estudo_geral',
             'price_cents' => 9900,
             'monthly_question_limit' => 10000,
+            'monthly_simulation_limit' => 120,
             'description' => 'Pro + acompanhamento individual (conteúdo geral).',
         ],
     ],
